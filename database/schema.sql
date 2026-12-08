@@ -42,10 +42,20 @@ CREATE TABLE IF NOT EXISTS presentation_files (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   presentation_id uuid NOT NULL UNIQUE REFERENCES presentations(id) ON DELETE CASCADE,
   filename text NOT NULL,
-  pdf_data bytea NOT NULL,
+  pdf_data bytea,
   page_count integer NOT NULL CHECK (page_count > 0),
+  original_data bytea,
+  mime_type text NOT NULL DEFAULT 'application/pdf',
+  render_type text NOT NULL DEFAULT 'pdf' CHECK (render_type IN ('pdf', 'image', 'text')),
   created_at timestamptz NOT NULL DEFAULT now()
 );
+ALTER TABLE presentation_files ALTER COLUMN pdf_data DROP NOT NULL;
+ALTER TABLE presentation_files ADD COLUMN IF NOT EXISTS original_data bytea;
+ALTER TABLE presentation_files ADD COLUMN IF NOT EXISTS mime_type text NOT NULL DEFAULT 'application/pdf';
+ALTER TABLE presentation_files ADD COLUMN IF NOT EXISTS render_type text NOT NULL DEFAULT 'pdf';
+ALTER TABLE presentation_files DROP CONSTRAINT IF EXISTS presentation_files_render_type_check;
+ALTER TABLE presentation_files ADD CONSTRAINT presentation_files_render_type_check
+  CHECK (render_type IN ('pdf', 'image', 'text'));
 
 CREATE TABLE IF NOT EXISTS slides (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),

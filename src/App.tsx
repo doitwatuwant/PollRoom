@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 import { io } from "socket.io-client";
 import QRCode from "qrcode";
 import pdfWorkerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
-import type { PDFDocumentProxy, PDFPageProxy, RenderTask } from "pdfjs-dist";
+import type { PDFDocumentLoadingTask, PDFPageProxy, RenderTask } from "pdfjs-dist";
 import {
   ArrowLeft,
   ArrowRight,
@@ -71,6 +71,10 @@ type Slide = {
     basePoints?: number;
     timerSeconds?: number;
     pdfPageCount?: number;
+    renderType?: "pdf" | "image" | "text";
+    mimeType?: string;
+    filename?: string;
+    sheetNames?: string[];
   };
   results?: Record<string, number>;
   responseCount?: number;
@@ -460,8 +464,13 @@ function GoogleSignIn({ notify }: { notify: (toast: Toast) => void }) {
   return (
     <div className="flex min-h-[42px] flex-col items-center justify-center">
       {clientId ? (
-        <div className={`min-h-[42px] transition-opacity ${loading ? "pointer-events-none opacity-50" : ""}`}>
-          <div ref={buttonRef} />
+        <div className="flex flex-col items-center">
+          <div className={`min-h-[42px] transition-opacity ${loading ? "pointer-events-none opacity-50" : ""}`}>
+            <div ref={buttonRef} />
+          </div>
+          <p className="mt-3 max-w-sm text-center text-[11px] leading-5 text-muted">
+            If Google shows <code>origin_mismatch</code>, add this exact origin to the OAuth client’s Authorized JavaScript origins: <code className="break-all font-semibold text-ink-soft">{window.location.origin}</code>
+          </p>
         </div>
       ) : (
         <p className="rounded-xl bg-sand px-4 py-3 text-center text-xs leading-5 text-ink-soft">
@@ -736,7 +745,7 @@ function Dashboard({
         <input
           ref={presentationInput}
           type="file"
-          accept=".pdf,.ppt,.pptx,.doc,.docx,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.ms-powerpoint,application/vnd.openxmlformats-officedocument.presentationml.presentation"
+          accept=".pdf,.doc,.docx,.rtf,.odt,.ppt,.pptx,.odp,.xls,.xlsx,.ods,.csv,.png,.jpg,.jpeg,.gif,.webp,.svg,.txt,.md,.markdown,.html,.htm,.xml,.json,.js,.jsx,.mjs,.cjs,.ts,.tsx,.vue,.svelte,.css,.scss,.py,.java,.c,.h,.cpp,.hpp,.cs,.go,.rs,.swift,.kt,.kts,.dart,.scala,.r,.lua,.pl,.php,.rb,.sh,.ps1,.yml,.yaml,.toml,.ini,.env,.conf,.tf,.hcl,.graphql,.gql,.proto,.tex,.sql,.log"
           className="hidden"
           aria-label="Upload a PDF, Word, or PowerPoint presentation"
           onChange={(event) => {
@@ -749,7 +758,7 @@ function Dashboard({
           <div>
             <div className="mb-2 flex items-center gap-2 text-xs font-bold uppercase tracking-[.18em] text-clay"><Presentation size={14} /> Present and share</div>
             <h1 className="text-3xl font-bold tracking-tight md:text-[38px]">Your presentations</h1>
-            <p className="mt-2 text-sm text-muted">Upload a PDF, Word, or PowerPoint file, then launch it for your audience.</p>
+            <p className="mt-2 text-sm text-muted">Upload a document, spreadsheet, presentation, image, text, or source file, then launch it for your audience.</p>
           </div>
           <div className="flex flex-wrap gap-2">
             <Button variant="secondary" onClick={() => go("/app")}><BarChart3 size={15} /> Polls &amp; quizzes</Button>
@@ -763,7 +772,7 @@ function Dashboard({
             <div className="rounded-2xl border border-dashed border-slate-300 bg-paper p-8 text-center">
               <span className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-sky/60 text-ink"><Presentation size={22} /></span>
               <h3 className="mt-4 text-sm font-bold">No presentations uploaded yet</h3>
-              <p className="mx-auto mt-2 max-w-md text-xs leading-5 text-muted">Upload a PDF, DOC/DOCX, or PPT/PPTX file. Office documents are converted to PDF by LibreOffice on the API server.</p>
+              <p className="mx-auto mt-2 max-w-md text-xs leading-5 text-muted">Office documents and spreadsheets are converted to PDF by LibreOffice. Images and text/code files are shown in their original form.</p>
               <Button className="mt-4" disabled={busy} onClick={() => presentationInput.current?.click()}><Upload size={15} /> Choose a file</Button>
             </div>
           ) : <div className="space-y-3">
@@ -947,7 +956,17 @@ function EmptyState({ onCreate, kind = "poll" }: { onCreate: () => void; kind?: 
   return <div className="rounded-2xl border border-dashed border-slate-300 bg-paper px-5 py-10 text-center"><div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-sky text-ink"><BarChart3 size={22} /></div><h3 className="mt-4 font-bold">{kind === "poll" ? "No polls or surveys yet." : "No quizzes yet."}</h3><p className="mt-1 text-sm text-muted">Create one and invite your audience to join in.</p><Button className="mt-5 capitalize" onClick={onCreate}><Plus size={16} />Create {kind === "poll" ? "poll/survey" : "quiz"}</Button></div>;
 }
 
-function DocumentPreview({ presentationId, slideId, title }: { presentationId: string; slideId: string; title: string }) {
+function DocumentPreview({
+  presentationId,
+  slideId,
+  title,
+  settings,
+}: {
+  presentationId: string;
+  slideId: string;
+  title: string;
+  settings: Slide["settings"];
+}) {
   const [url, setUrl] = useState("");
   const [error, setError] = useState("");
   useEffect(() => {
@@ -976,7 +995,18 @@ function DocumentPreview({ presentationId, slideId, title }: { presentationId: s
   }, [presentationId, slideId]);
   if (error) return <p role="alert" className="mt-5 rounded-xl bg-red-50 p-4 text-sm text-red-700">{error}</p>;
   return url
-    ? <PdfPageViewer url={url} title={title} className="mt-5" />
+    ? <UniversalDocumentViewer
+      url={url}
+      title={title}
+      filename={settings.filename || title}
+      renderType={settings.renderType || "pdf"}
+      mimeType={settings.mimeType || "application/pdf"}
+      originalUrl={`/api/presentations/${presentationId}/slides/${slideId}/original`}
+      pageNumber={settings.pdfPage || 1}
+      pageCount={settings.pdfPageCount}
+      sheetNames={settings.sheetNames}
+      className="mt-5"
+    />
     : <div className="mt-5 h-[55vh] animate-pulse rounded-xl bg-sand" aria-label="Loading document preview" />;
 }
 
@@ -987,6 +1017,9 @@ function PdfPageViewer({
   pageNumber = 1,
   pageCount,
   onPageChange,
+  sheetNames,
+  onDownload,
+  downloading = false,
   heightClass = "h-[min(72vh,900px)] min-h-[420px]",
 }: {
   url: string;
@@ -995,6 +1028,9 @@ function PdfPageViewer({
   pageNumber?: number;
   pageCount?: number;
   onPageChange?: (page: number) => void;
+  sheetNames?: string[];
+  onDownload?: () => void;
+  downloading?: boolean;
   heightClass?: string;
 }) {
   const shellRef = useRef<HTMLDivElement>(null);
@@ -1004,6 +1040,7 @@ function PdfPageViewer({
   const [page, setPage] = useState<PDFPageProxy | null>(null);
   const [loadedPageCount, setLoadedPageCount] = useState(0);
   const [loading, setLoading] = useState(true);
+  const [loadingProgress, setLoadingProgress] = useState(0);
   const [rendering, setRendering] = useState(false);
   const [error, setError] = useState("");
   const [zoomMultiplier, setZoomMultiplier] = useState(1);
@@ -1016,21 +1053,27 @@ function PdfPageViewer({
 
   useEffect(() => {
     let active = true;
-    let loadingTask: { promise: Promise<PDFDocumentProxy>; destroy: () => Promise<void> } | null = null;
+    let loadingTask: PDFDocumentLoadingTask | null = null;
     setPage(null);
     setError("");
     setLoading(true);
+    setLoadingProgress(0);
     setLoadedPageCount(0);
     const load = async () => {
       try {
         const pdfjsLib = await import("pdfjs-dist");
         pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
-        loadingTask = pdfjsLib.getDocument({ url });
-        const document = await loadingTask.promise;
-        const firstPage = await document.getPage(1);
+        const task = pdfjsLib.getDocument({ url, disableFontFace: true });
+        loadingTask = task;
+        task.onProgress = ({ loaded, total }: { loaded: number; total: number }) => {
+          if (active && total > 0) setLoadingProgress(Math.min(100, Math.round((loaded / total) * 100)));
+        };
+        const document = await task.promise;
+        const requestedPage = Math.max(1, Math.min(pageNumber, document.numPages));
+        const selectedPage = await document.getPage(requestedPage);
         if (!active) return;
         setLoadedPageCount(document.numPages);
-        setPage(firstPage);
+        setPage(selectedPage);
         setLoading(false);
       } catch (loadError) {
         if (active) {
@@ -1044,7 +1087,7 @@ function PdfPageViewer({
       active = false;
       void loadingTask?.destroy();
     };
-  }, [url, retry]);
+  }, [url, pageNumber, retry]);
 
   useEffect(() => {
     if (!page || error) return;
@@ -1077,7 +1120,15 @@ function PdfPageViewer({
         : Math.min(widthScale, availableHeight / baseViewport.height);
       const scale = Math.max(0.2, Math.min(8, fitScale * zoomMultiplier));
       const viewport = page.getViewport({ scale });
-      const outputScale = Math.min(window.devicePixelRatio || 1, 3);
+      const maxCanvasPixels = 20 * 1024 * 1024;
+      const maxCanvasEdge = 28000;
+      const outputScale = Math.max(0.1, Math.min(
+        window.devicePixelRatio || 1,
+        3,
+        Math.sqrt(maxCanvasPixels / (viewport.width * viewport.height)),
+        maxCanvasEdge / viewport.width,
+        maxCanvasEdge / viewport.height,
+      ));
       canvas.width = Math.ceil(viewport.width * outputScale);
       canvas.height = Math.ceil(viewport.height * outputScale);
       canvas.style.width = `${Math.ceil(viewport.width)}px`;
@@ -1149,17 +1200,279 @@ function PdfPageViewer({
         <button type="button" aria-label="Zoom in" title="Zoom in" onClick={() => setZoomMultiplier((value) => Math.min(4, Math.round((value * 1.2) * 100) / 100))} className="rounded-lg p-2 hover:bg-white/10 disabled:opacity-40" disabled={zoomMultiplier >= 4}><ZoomIn size={16} /></button>
       </div>
       <div className="flex items-center gap-1">
+        {canNavigate && sheetNames?.length === pageCount && <label className="flex items-center gap-1.5 text-[11px]"><span className="sr-only">Worksheet</span><select aria-label="Select worksheet" value={pageNumber} onChange={(event) => onPageChange?.(Number(event.target.value))} className="max-w-32 rounded-lg border border-white/15 bg-slate-800 px-2 py-1.5 text-white sm:max-w-44">{sheetNames?.map((name, index) => <option key={`${name}-${index}`} value={index + 1}>{name}</option>)}</select></label>}
         <button type="button" onClick={() => { setFitMode("width"); setZoomMultiplier(1); }} className={`rounded-lg px-2.5 py-1.5 text-[11px] font-medium hover:bg-white/10 ${fitMode === "width" && zoomMultiplier === 1 ? "bg-white/10" : ""}`}>Fit width</button>
         <button type="button" onClick={() => { setFitMode("page"); setZoomMultiplier(1); }} className={`rounded-lg px-2.5 py-1.5 text-[11px] font-medium hover:bg-white/10 ${fitMode === "page" && zoomMultiplier === 1 ? "bg-white/10" : ""}`}>Fit page</button>
         <button type="button" aria-label={fullscreen ? "Exit fullscreen" : "Enter fullscreen"} title={fullscreen ? "Exit fullscreen" : "Fullscreen"} onClick={() => void toggleFullscreen()} className="rounded-lg p-2 hover:bg-white/10">{fullscreen ? <Minimize2 size={16} /> : <Maximize2 size={16} />}</button>
+        {onDownload && <button type="button" aria-label="Download original file" title="Download original file" disabled={downloading} onClick={onDownload} className="rounded-lg p-2 hover:bg-white/10 disabled:opacity-50">{downloading ? <LoaderCircle size={16} className="animate-spin" /> : <Download size={16} />}</button>}
       </div>
     </div>
     <div ref={viewportRef} className="relative min-h-0 flex-1 overflow-auto bg-slate-900">
       <div className="flex min-h-full min-w-full items-center justify-center p-3">
         <canvas ref={canvasRef} className="bg-white shadow-2xl" />
       </div>
-      {(loading || rendering) && <div className="absolute inset-0 flex items-center justify-center bg-slate-900/70 text-sm text-white"><LoaderCircle size={18} className="mr-2 animate-spin" />{loading ? "Loading document…" : "Rendering page…"}</div>}
+      {(loading || rendering) && <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-slate-900/70 text-sm text-white"><span className="flex items-center"><LoaderCircle size={18} className="mr-2 animate-spin" />{loading ? loadingProgress ? `Loading document… ${loadingProgress}%` : "Loading document…" : "Rendering page…"}</span>{loading && loadingProgress > 0 && <span className="h-1 w-48 overflow-hidden rounded-full bg-white/20"><span className="block h-full bg-sky-300 transition-[width]" style={{ width: `${loadingProgress}%` }} /></span>}</div>}
       {error && <div role="alert" className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-slate-900/95 p-6 text-center"><p className="max-w-lg text-sm text-red-200">{error}</p><button type="button" onClick={() => setRetry((value) => value + 1)} className="rounded-lg bg-white/10 px-4 py-2 text-xs font-semibold hover:bg-white/20">Retry loading page</button></div>}
+    </div>
+  </div>;
+}
+
+function UniversalDocumentViewer({
+  url,
+  originalUrl,
+  title,
+  filename,
+  renderType,
+  mimeType,
+  pageNumber = 1,
+  pageCount = 1,
+  sheetNames,
+  onPageChange,
+  className = "",
+  heightClass,
+}: {
+  url: string;
+  originalUrl: string;
+  title: string;
+  filename: string;
+  renderType: "pdf" | "image" | "text";
+  mimeType: string;
+  pageNumber?: number;
+  pageCount?: number;
+  sheetNames?: string[];
+  onPageChange?: (page: number) => void;
+  className?: string;
+  heightClass?: string;
+}) {
+  const [downloading, setDownloading] = useState(false);
+  const [downloadError, setDownloadError] = useState("");
+
+  async function downloadOriginal() {
+    setDownloading(true);
+    setDownloadError("");
+    try {
+      const token = localStorage.getItem("pollroom.token");
+      const response = await fetch(originalUrl, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+      if (!response.ok) {
+        const data = await response.json().catch(() => ({}));
+        throw new Error(data.error || "Could not download the original file.");
+      }
+      const blobUrl = URL.createObjectURL(await response.blob());
+      const link = document.createElement("a");
+      link.href = blobUrl;
+      link.download = filename;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
+    } catch (error) {
+      setDownloadError(error instanceof Error ? error.message : "Could not download the original file.");
+    } finally { setDownloading(false); }
+  }
+
+  const downloadButton = {
+    onDownload: () => void downloadOriginal(),
+    downloading,
+  };
+  const height = heightClass || "h-[min(72vh,900px)] min-h-[420px]";
+  return <div className={className}>
+    {renderType === "pdf" ? <PdfPageViewer
+      url={url}
+      title={title}
+      pageNumber={pageNumber}
+      pageCount={pageCount}
+      onPageChange={onPageChange}
+      sheetNames={sheetNames}
+      heightClass={height}
+      {...downloadButton}
+    /> : renderType === "image" ? <ImageFileViewer
+      url={url}
+      title={title}
+      mimeType={mimeType}
+      heightClass={height}
+      {...downloadButton}
+    /> : renderType === "text" ? <TextFileViewer
+      url={url}
+      title={title}
+      mimeType={mimeType}
+      heightClass={height}
+      {...downloadButton}
+    /> : <div role="alert" className="rounded-xl bg-red-50 p-4 text-sm text-red-700">This file type cannot be rendered safely.</div>}
+    {downloadError && <p role="alert" className="mt-2 text-xs text-red-700">{downloadError}</p>}
+  </div>;
+}
+
+function ImageFileViewer({
+  url,
+  title,
+  mimeType,
+  heightClass,
+  onDownload,
+  downloading,
+}: {
+  url: string;
+  title: string;
+  mimeType: string;
+  heightClass: string;
+  onDownload: () => void;
+  downloading: boolean;
+}) {
+  const shellRef = useRef<HTMLDivElement>(null);
+  const viewportRef = useRef<HTMLDivElement>(null);
+  const [naturalSize, setNaturalSize] = useState({ width: 0, height: 0 });
+  const [viewportSize, setViewportSize] = useState({ width: 0, height: 0 });
+  const [zoomMultiplier, setZoomMultiplier] = useState(1);
+  const [fitMode, setFitMode] = useState<"page" | "width">("page");
+  const [fullscreen, setFullscreen] = useState(false);
+  const [error, setError] = useState("");
+  const [retry, setRetry] = useState(0);
+
+  useEffect(() => {
+    const element = viewportRef.current;
+    if (!element) return;
+    const observer = new ResizeObserver(() => setViewportSize({ width: element.clientWidth, height: element.clientHeight }));
+    observer.observe(element);
+    setViewportSize({ width: element.clientWidth, height: element.clientHeight });
+    return () => observer.disconnect();
+  }, []);
+  useEffect(() => {
+    const updateFullscreen = () => setFullscreen(document.fullscreenElement === shellRef.current);
+    document.addEventListener("fullscreenchange", updateFullscreen);
+    return () => document.removeEventListener("fullscreenchange", updateFullscreen);
+  }, []);
+  useEffect(() => {
+    setNaturalSize({ width: 0, height: 0 });
+    setError("");
+  }, [url, retry]);
+
+  const baseScale = naturalSize.width && naturalSize.height && viewportSize.width && viewportSize.height
+    ? fitMode === "width"
+      ? Math.max(0.1, (viewportSize.width - 32) / naturalSize.width)
+      : Math.max(0.1, Math.min((viewportSize.width - 32) / naturalSize.width, (viewportSize.height - 32) / naturalSize.height))
+    : 1;
+  const scale = baseScale * zoomMultiplier;
+
+  async function toggleFullscreen() {
+    try {
+      if (document.fullscreenElement === shellRef.current) await document.exitFullscreen();
+      else await shellRef.current?.requestFullscreen();
+    } catch (fullscreenError) {
+      setError(fullscreenError instanceof Error ? fullscreenError.message : "Fullscreen is not available in this browser.");
+    }
+  }
+
+  return <div ref={shellRef} className={`flex w-full flex-col overflow-hidden rounded-xl border border-slate-300 bg-slate-900 text-white ${heightClass} ${fullscreen ? "h-screen max-h-none rounded-none" : ""}`} aria-label={`${title} image viewer`}>
+    <div className="flex min-h-12 flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-slate-800 px-2 py-2 sm:px-3">
+      <div className="flex items-center gap-1">
+        <button type="button" aria-label="Zoom out" disabled={zoomMultiplier <= 0.25} onClick={() => setZoomMultiplier((value) => Math.max(0.25, Math.round((value / 1.2) * 100) / 100))} className="rounded-lg p-2 hover:bg-white/10 disabled:opacity-40"><ZoomOut size={16} /></button>
+        <span className="min-w-[48px] text-center text-xs tabular-nums">{Math.round(scale * 100)}%</span>
+        <button type="button" aria-label="Zoom in" disabled={zoomMultiplier >= 4} onClick={() => setZoomMultiplier((value) => Math.min(4, Math.round((value * 1.2) * 100) / 100))} className="rounded-lg p-2 hover:bg-white/10 disabled:opacity-40"><ZoomIn size={16} /></button>
+      </div>
+      <div className="flex items-center gap-1">
+        <button type="button" onClick={() => { setFitMode("width"); setZoomMultiplier(1); }} className="rounded-lg px-2.5 py-1.5 text-[11px] font-medium hover:bg-white/10">Fit width</button>
+        <button type="button" onClick={() => { setFitMode("page"); setZoomMultiplier(1); }} className="rounded-lg px-2.5 py-1.5 text-[11px] font-medium hover:bg-white/10">Fit page</button>
+        <button type="button" aria-label={fullscreen ? "Exit fullscreen" : "Enter fullscreen"} onClick={() => void toggleFullscreen()} className="rounded-lg p-2 hover:bg-white/10">{fullscreen ? <Minimize2 size={16} /> : <Maximize2 size={16} />}</button>
+        <button type="button" aria-label="Download original file" disabled={downloading} onClick={onDownload} className="rounded-lg p-2 hover:bg-white/10 disabled:opacity-50">{downloading ? <LoaderCircle size={16} className="animate-spin" /> : <Download size={16} />}</button>
+      </div>
+    </div>
+    <div ref={viewportRef} className="relative min-h-0 flex-1 overflow-auto bg-slate-900">
+      <div className="flex min-h-full min-w-full items-center justify-center p-4">
+        <img
+          key={`${url}-${retry}`}
+          src={url}
+          alt={title}
+          draggable={false}
+          onLoad={(event) => {
+            setNaturalSize({ width: event.currentTarget.naturalWidth, height: event.currentTarget.naturalHeight });
+            setError("");
+          }}
+          onError={() => setError("The image could not be loaded. Check the file or your connection, then retry.")}
+          style={naturalSize.width ? { width: Math.round(naturalSize.width * scale), height: Math.round(naturalSize.height * scale), maxWidth: "none", maxHeight: "none" } : undefined}
+          className="shrink-0 bg-white object-contain shadow-2xl"
+        />
+      </div>
+      {(error || (naturalSize.width === 0)) && <div role={error ? "alert" : "status"} className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-slate-900/90 p-6 text-center">
+        {error ? <><p className="text-sm text-red-200">{error}</p><button type="button" onClick={() => { setError(""); setRetry((value) => value + 1); }} className="rounded-lg bg-white/10 px-4 py-2 text-xs font-semibold hover:bg-white/20">Retry</button></> : <span className="flex items-center text-sm"><LoaderCircle size={18} className="mr-2 animate-spin" />Loading image ({mimeType})…</span>}
+      </div>}
+    </div>
+  </div>;
+}
+
+function TextFileViewer({
+  url,
+  title,
+  mimeType,
+  heightClass,
+  onDownload,
+  downloading,
+}: {
+  url: string;
+  title: string;
+  mimeType: string;
+  heightClass: string;
+  onDownload: () => void;
+  downloading: boolean;
+}) {
+  const shellRef = useRef<HTMLDivElement>(null);
+  const [content, setContent] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [zoomMultiplier, setZoomMultiplier] = useState(1);
+  const [fullscreen, setFullscreen] = useState(false);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    setLoading(true);
+    setError("");
+    fetch(url, { signal: controller.signal }).then(async (response) => {
+      if (!response.ok) {
+        const data = await response.json().catch(() => ({}));
+        throw new Error(data.error || "Could not load this file.");
+      }
+      return response.text();
+    }).then((text) => {
+      setContent(text);
+      setLoading(false);
+    }).catch((loadError: unknown) => {
+      if (controller.signal.aborted) return;
+      setError(loadError instanceof Error ? loadError.message : "Could not load this file.");
+      setLoading(false);
+    });
+    return () => controller.abort();
+  }, [url]);
+  useEffect(() => {
+    const updateFullscreen = () => setFullscreen(document.fullscreenElement === shellRef.current);
+    document.addEventListener("fullscreenchange", updateFullscreen);
+    return () => document.removeEventListener("fullscreenchange", updateFullscreen);
+  }, []);
+
+  async function toggleFullscreen() {
+    try {
+      if (document.fullscreenElement === shellRef.current) await document.exitFullscreen();
+      else await shellRef.current?.requestFullscreen();
+    } catch (fullscreenError) {
+      setError(fullscreenError instanceof Error ? fullscreenError.message : "Fullscreen is not available in this browser.");
+    }
+  }
+
+  return <div ref={shellRef} className={`flex w-full flex-col overflow-hidden rounded-xl border border-slate-300 bg-slate-900 text-white ${heightClass} ${fullscreen ? "h-screen max-h-none rounded-none" : ""}`} aria-label={`${title} text viewer`}>
+    <div className="flex min-h-12 items-center justify-between border-b border-white/10 bg-slate-800 px-2 py-2 sm:px-3">
+      <div className="flex items-center gap-1">
+        <button type="button" aria-label="Zoom out" disabled={zoomMultiplier <= 0.7} onClick={() => setZoomMultiplier((value) => Math.max(0.7, Math.round((value / 1.15) * 100) / 100))} className="rounded-lg p-2 hover:bg-white/10 disabled:opacity-40"><ZoomOut size={16} /></button>
+        <span className="min-w-[48px] text-center text-xs tabular-nums">{Math.round(zoomMultiplier * 100)}%</span>
+        <button type="button" aria-label="Zoom in" disabled={zoomMultiplier >= 2.5} onClick={() => setZoomMultiplier((value) => Math.min(2.5, Math.round((value * 1.15) * 100) / 100))} className="rounded-lg p-2 hover:bg-white/10 disabled:opacity-40"><ZoomIn size={16} /></button>
+      </div>
+      <div className="flex items-center gap-1">
+        <span className="hidden max-w-[180px] truncate text-[10px] text-white/55 sm:inline">{mimeType}</span>
+        <button type="button" aria-label={fullscreen ? "Exit fullscreen" : "Enter fullscreen"} onClick={() => void toggleFullscreen()} className="rounded-lg p-2 hover:bg-white/10">{fullscreen ? <Minimize2 size={16} /> : <Maximize2 size={16} />}</button>
+        <button type="button" aria-label="Download original file" disabled={downloading} onClick={onDownload} className="rounded-lg p-2 hover:bg-white/10 disabled:opacity-50">{downloading ? <LoaderCircle size={16} className="animate-spin" /> : <Download size={16} />}</button>
+      </div>
+    </div>
+    <div className="relative min-h-0 flex-1 overflow-auto bg-slate-900 p-4 sm:p-6">
+      <pre className="m-0 min-h-full whitespace-pre font-mono leading-relaxed text-slate-100" style={{ fontSize: `${14 * zoomMultiplier}px` }}>{content}</pre>
+      {(loading || error) && <div role={error ? "alert" : "status"} className="absolute inset-0 flex items-center justify-center bg-slate-900/90 p-6 text-center text-sm">
+        {error ? <p className="text-red-200">{error}</p> : <span className="flex items-center"><LoaderCircle size={18} className="mr-2 animate-spin" />Loading file contents…</span>}
+      </div>}
     </div>
   </div>;
 }
@@ -1467,7 +1780,7 @@ function DeckEditor({
           <div className="rounded-[24px] border border-slate-200 bg-white p-5 panel-shadow md:p-7">
             <div className="mb-5 flex items-center justify-between"><h1 className="text-lg font-bold">{isContent ? "Imported document page" : slide.type === "quiz" ? "Quiz question" : "Poll question"}</h1><span className="rounded-full bg-sand px-3 py-1 text-[10px] font-bold uppercase tracking-wider text-clay-dark">Slide {slides.findIndex((item) => item.id === slide.id) + 1} of {slides.length}</span></div>
             <label className="block text-xs font-bold uppercase tracking-wider text-muted">{isContent ? "Slide title" : "Question"}<input value={slide.title} disabled={isContent} onChange={(event) => updateSlide((item) => ({ ...item, title: event.target.value }))} maxLength={200} className="mt-2 w-full rounded-xl border border-slate-200 px-4 py-3 text-lg font-bold text-ink outline-none focus:border-sky-strong disabled:bg-sand/60" /></label>
-            {isContent ? slide.settings.fileId ? <DocumentPreview presentationId={presentation.id} slideId={slide.id} title={slide.title} /> : <div className="mt-4 whitespace-pre-wrap rounded-xl bg-paper p-4 text-sm leading-6">{slide.settings.body || "No text could be extracted from this page."}</div> : <>
+            {isContent ? slide.settings.fileId ? <DocumentPreview presentationId={presentation.id} slideId={slide.id} title={slide.title} settings={slide.settings} /> : <div className="mt-4 whitespace-pre-wrap rounded-xl bg-paper p-4 text-sm leading-6">{slide.settings.body || "No text could be extracted from this page."}</div> : <>
               <p className="mt-5 text-xs font-bold uppercase tracking-wider text-muted">Answer options</p>
               <div className="mt-2 grid gap-2 sm:grid-cols-2">{options.map((option, index) => <div key={`${slide.id}-${index}`} className="flex items-center gap-2 rounded-xl border border-slate-200 px-3 py-2.5"><span className="text-xs font-bold text-clay">{String.fromCharCode(65 + index)}</span>{slide.type === "quiz" && <input type="radio" name={`correct-${slide.id}`} checked={slide.settings.correctOption === option} onChange={() => updateSlide((item) => ({ ...item, settings: { ...item.settings, correctOption: option } }))} aria-label={`Set option ${index + 1} as correct`} className="accent-[#172d4b]" />}<input value={option} maxLength={80} onChange={(event) => updateSlide((item) => {const old = item.settings.options || []; const next = old.map((value, position) => position === index ? event.target.value : value); const correctOption = item.settings.correctOption === option ? event.target.value : item.settings.correctOption; return { ...item, settings: { ...item.settings, options: next, correctOption } };})} className="min-w-0 flex-1 text-sm outline-none" /><button onClick={() => updateSlide((item) => {const next = (item.settings.options || []).filter((_value, position) => position !== index); const correctOption = item.settings.correctOption === option ? next[0] : item.settings.correctOption; return { ...item, settings: { ...item.settings, options: next, correctOption } };})} disabled={options.length <= 2} aria-label={`Remove option ${index + 1}`} className="text-muted hover:text-red-600 disabled:opacity-30">×</button></div>)}</div>
               {options.length < 12 && <button onClick={() => updateSlide((item) => ({ ...item, settings: { ...item.settings, options: [...(item.settings.options || []), `Option ${options.length + 1}`] } }))} className="mt-3 text-xs font-semibold text-clay-dark hover:underline"><Plus size={13} className="mr-1 inline" /> Add option</button>}
@@ -1564,13 +1877,18 @@ function Presenter({ sessionId, notify }: { sessionId: string; notify: (toast: T
           <div className="soft-grid flex flex-1 flex-col items-center justify-center bg-sky/25 px-5 py-10 md:px-10" style={themeStyle(session.theme)}>
             <div className="mb-4 rounded-full bg-white/85 px-3 py-1.5 text-[10px] font-bold uppercase tracking-[.18em] text-clay-dark shadow-sm">{slide?.type === "content" ? "Presentation slide" : slide?.type === "quiz" ? "Knowledge check" : "Audience poll"}</div>
             <h1 className={`max-w-3xl text-center text-3xl font-bold leading-tight tracking-tight ${slide?.type === "content" && slide.settings.fileId ? "mb-4" : "mb-8"} md:text-[42px]`} style={{ fontSize: titleFontSize(session.theme) }}>{slide?.title || "Your next question is ready."}</h1>
-            {slide?.type === "content" ? slide.settings.fileId ? <PdfPageViewer
-              url={`/api/sessions/${session.id}/slides/${slide.id}/document`}
+            {slide?.type === "content" ? slide.settings.fileId ? <UniversalDocumentViewer
+              url={`/api/sessions/${session.id}/slides/${slide.id}/document?code=${encodeURIComponent(session.joinCode)}`}
+              originalUrl={`/api/sessions/${session.id}/slides/${slide.id}/original?code=${encodeURIComponent(session.joinCode)}`}
               title={slide.title}
+              filename={slide.settings.filename || slide.title}
+              mimeType={slide.settings.mimeType || "application/pdf"}
+              renderType={slide.settings.renderType || "pdf"}
               className="max-w-5xl border-white shadow-sm"
               heightClass="h-[calc(100vh-360px)] min-h-[320px] max-h-[820px]"
               pageNumber={slide.settings.pdfPage || Math.max(1, documentPageIndex + 1)}
               pageCount={slide.settings.pdfPageCount || documentSlides.length}
+              sheetNames={slide.settings.sheetNames}
               onPageChange={(requestedPage) => {
                 const currentPage = slide.settings.pdfPage || Math.max(1, documentPageIndex + 1);
                 const hasPageMetadata = documentSlides.every((item) => item.settings.pdfPage !== undefined);
@@ -1651,6 +1969,10 @@ type JoinState = {
   fileId?: string;
   pdfPage?: number;
   pdfPageCount?: number;
+  renderType?: "pdf" | "image" | "text";
+  mimeType?: string;
+  filename?: string;
+  sheetNames?: string[];
   timerSeconds?: number;
   slideStartedAt?: string;
   theme?: PresentationTheme;
@@ -1793,13 +2115,18 @@ function Participant({ code, notify }: { code?: string; notify: (toast: Toast) =
           <div className="rounded-[28px] border border-slate-200 bg-white p-6 panel-shadow md:p-10" style={themeStyle(joinState.theme)}>
             <div className="mb-6 flex items-center justify-between"><span className="rounded-full bg-sky/55 px-3 py-1.5 text-[10px] font-bold uppercase tracking-wider text-ink">Question {joinState.currentSlideIndex + 1}</span><span className="flex items-center gap-1.5 text-[11px] font-medium text-muted"><span className="h-1.5 w-1.5 rounded-full bg-emerald-500" /> {name.trim()}</span></div>
             <h1 className="text-[28px] font-bold leading-tight tracking-tight md:text-4xl" style={{ fontSize: titleFontSize(joinState.theme) }}>{joinState.question || "Waiting for the next question"}</h1>
-              {joinState.slideType === "content" ? joinState.fileId && joinState.slideId ? <PdfPageViewer
-                url={`/api/sessions/${joinState.sessionId}/slides/${joinState.slideId}/document`}
+              {joinState.slideType === "content" ? joinState.fileId && joinState.slideId ? <UniversalDocumentViewer
+                url={`/api/sessions/${joinState.sessionId}/slides/${joinState.slideId}/document?code=${encodeURIComponent(joinState.joinCode)}`}
+                originalUrl={`/api/sessions/${joinState.sessionId}/slides/${joinState.slideId}/original?code=${encodeURIComponent(joinState.joinCode)}`}
                 title={joinState.question || "Presentation slide"}
+                filename={joinState.filename || joinState.question || "Presentation slide"}
+                mimeType={joinState.mimeType || "application/pdf"}
+                renderType={joinState.renderType || "pdf"}
                 className="mt-6"
                 heightClass="h-[min(68vh,820px)] min-h-[300px] sm:min-h-[420px]"
                 pageNumber={joinState.pdfPage || 1}
                 pageCount={joinState.pdfPageCount}
+                sheetNames={joinState.sheetNames}
               /> : <div className="mt-6 rounded-2xl bg-sky/35 p-5 text-sm leading-7 text-ink-soft"><p className="whitespace-pre-wrap">{joinState.slideBody}</p><p className="mt-5 border-t border-white/70 pt-4 text-xs font-medium text-muted">Follow along—the presenter will move to the next slide.</p></div> : joinState.isLocked ? <div className="mt-8 rounded-2xl bg-sand p-5 text-center text-sm font-medium text-ink-soft"><LockKeyhole size={17} className="mr-2 inline text-clay" />This poll is closed. {joinState.correctOption ? <>Correct answer: <strong>{joinState.correctOption}</strong>.</> : "Stay tuned for the next question."}</div> : (
               <>
                 <p className="mt-3 flex items-center justify-between text-sm text-muted"><span>{joinState.slideType === "quiz" ? "Answer before the timer runs out." : "Choose the answer that feels right to you."}</span>{remainingSeconds !== null && <strong className={remainingSeconds <= 5 ? "text-red-600" : "text-ink"}>{remainingSeconds}s</strong>}</p>

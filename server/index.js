@@ -6,7 +6,7 @@ import { createServer } from "node:http";
 import { randomInt } from "node:crypto";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { existsSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { basename, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { networkInterfaces } from "node:os";
@@ -19,6 +19,7 @@ import { createRequire } from "node:module";
 
 const { Pool } = pg;
 const require = createRequire(import.meta.url);
+const JSZip = require("jszip");
 const libreOffice = require("libreoffice-convert");
 const convertOfficeToPdf = promisify(libreOffice.convertWithOptions);
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -33,6 +34,78 @@ const upload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 20 * 1024 * 1024, files: 1 },
 });
+const uploadFormats = {
+  pdf: { mimeType: "application/pdf", renderType: "pdf" },
+  doc: { mimeType: "application/msword", renderType: "pdf", officeType: "word" },
+  docx: { mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", renderType: "pdf", officeType: "word" },
+  rtf: { mimeType: "application/rtf", renderType: "pdf", officeType: "word" },
+  odt: { mimeType: "application/vnd.oasis.opendocument.text", renderType: "pdf", officeType: "word" },
+  ppt: { mimeType: "application/vnd.ms-powerpoint", renderType: "pdf", officeType: "presentation" },
+  pptx: { mimeType: "application/vnd.openxmlformats-officedocument.presentationml.presentation", renderType: "pdf", officeType: "presentation" },
+  odp: { mimeType: "application/vnd.oasis.opendocument.presentation", renderType: "pdf", officeType: "presentation" },
+  xls: { mimeType: "application/vnd.ms-excel", renderType: "pdf", officeType: "spreadsheet" },
+  xlsx: { mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", renderType: "pdf", officeType: "spreadsheet" },
+  ods: { mimeType: "application/vnd.oasis.opendocument.spreadsheet", renderType: "pdf", officeType: "spreadsheet" },
+  csv: { mimeType: "text/csv", renderType: "pdf", officeType: "spreadsheet" },
+  png: { mimeType: "image/png", renderType: "image" },
+  jpg: { mimeType: "image/jpeg", renderType: "image" },
+  jpeg: { mimeType: "image/jpeg", renderType: "image" },
+  gif: { mimeType: "image/gif", renderType: "image" },
+  webp: { mimeType: "image/webp", renderType: "image" },
+  svg: { mimeType: "image/svg+xml", renderType: "image" },
+  txt: { mimeType: "text/plain", renderType: "text" },
+  md: { mimeType: "text/markdown", renderType: "text" },
+  markdown: { mimeType: "text/markdown", renderType: "text" },
+  html: { mimeType: "text/html", renderType: "text" },
+  htm: { mimeType: "text/html", renderType: "text" },
+  xml: { mimeType: "application/xml", renderType: "text" },
+  json: { mimeType: "application/json", renderType: "text" },
+  js: { mimeType: "text/javascript", renderType: "text" },
+  jsx: { mimeType: "text/jsx", renderType: "text" },
+  mjs: { mimeType: "text/javascript", renderType: "text" },
+  cjs: { mimeType: "text/javascript", renderType: "text" },
+  ts: { mimeType: "text/typescript", renderType: "text" },
+  tsx: { mimeType: "text/tsx", renderType: "text" },
+  vue: { mimeType: "text/x-vue", renderType: "text" },
+  svelte: { mimeType: "text/x-svelte", renderType: "text" },
+  css: { mimeType: "text/css", renderType: "text" },
+  scss: { mimeType: "text/x-scss", renderType: "text" },
+  py: { mimeType: "text/x-python", renderType: "text" },
+  java: { mimeType: "text/x-java-source", renderType: "text" },
+  c: { mimeType: "text/x-c", renderType: "text" },
+  h: { mimeType: "text/x-c", renderType: "text" },
+  cpp: { mimeType: "text/x-c++", renderType: "text" },
+  hpp: { mimeType: "text/x-c++", renderType: "text" },
+  cs: { mimeType: "text/x-csharp", renderType: "text" },
+  go: { mimeType: "text/x-go", renderType: "text" },
+  rs: { mimeType: "text/x-rust", renderType: "text" },
+  swift: { mimeType: "text/x-swift", renderType: "text" },
+  kt: { mimeType: "text/x-kotlin", renderType: "text" },
+  kts: { mimeType: "text/x-kotlin", renderType: "text" },
+  dart: { mimeType: "text/x-dart", renderType: "text" },
+  scala: { mimeType: "text/x-scala", renderType: "text" },
+  r: { mimeType: "text/x-r", renderType: "text" },
+  lua: { mimeType: "text/x-lua", renderType: "text" },
+  pl: { mimeType: "text/x-perl", renderType: "text" },
+  php: { mimeType: "text/x-php", renderType: "text" },
+  rb: { mimeType: "text/x-ruby", renderType: "text" },
+  sh: { mimeType: "text/x-shellscript", renderType: "text" },
+  ps1: { mimeType: "text/x-powershell", renderType: "text" },
+  yml: { mimeType: "text/yaml", renderType: "text" },
+  yaml: { mimeType: "text/yaml", renderType: "text" },
+  toml: { mimeType: "application/toml", renderType: "text" },
+  ini: { mimeType: "text/plain", renderType: "text" },
+  env: { mimeType: "text/plain", renderType: "text" },
+  conf: { mimeType: "text/plain", renderType: "text" },
+  tf: { mimeType: "text/plain", renderType: "text" },
+  hcl: { mimeType: "text/plain", renderType: "text" },
+  graphql: { mimeType: "text/plain", renderType: "text" },
+  gql: { mimeType: "text/plain", renderType: "text" },
+  proto: { mimeType: "text/plain", renderType: "text" },
+  tex: { mimeType: "text/plain", renderType: "text" },
+  sql: { mimeType: "application/sql", renderType: "text" },
+  log: { mimeType: "text/plain", renderType: "text" },
+};
 function getPublicAppUrl() {
   if (process.env.PUBLIC_APP_URL) return process.env.PUBLIC_APP_URL.replace(/\/+$/, "");
   if (process.env.NODE_ENV === "production") return (process.env.CLIENT_ORIGIN || "http://localhost:5173").replace(/\/+$/, "");
@@ -365,6 +438,11 @@ const deckSlideSchema = z.object({
     correctOption: z.string().trim().max(80).optional(),
     basePoints: z.number().int().min(0).max(2000).optional(),
     timerSeconds: z.number().int().min(5).max(120).optional(),
+    pdfPageCount: z.number().int().positive().optional(),
+    renderType: z.enum(["pdf", "image", "text"]).optional(),
+    mimeType: z.string().trim().max(120).optional(),
+    filename: z.string().trim().max(255).optional(),
+    sheetNames: z.array(z.string().trim().min(1).max(255)).max(5000).optional(),
   }).passthrough().default({}),
 }).superRefine((slide, context) => {
   if (slide.type !== "content" && (!slide.settings.options || slide.settings.options.length < 2)) {
@@ -384,14 +462,194 @@ const deckUpdateSchema = z.object({
   }
 });
 
-app.post("/api/presentations/import", requireAuth, upload.single("file"), asyncRoute(async (req, res) => {
-  if (!req.file) return badRequest(res, "Choose a PDF, PowerPoint, or Word file to upload.");
-  const extension = req.file.originalname.toLowerCase().split(".").pop();
-  if (!["pdf", "pptx", "ppt", "docx", "doc"].includes(extension || "")) {
-    return badRequest(res, "Upload a PDF (.pdf), PowerPoint (.pptx, .ppt), or Word document (.docx, .doc).");
+function decodeUploadedText(buffer) {
+  const isUtf16 = buffer.length >= 2 &&
+    ((buffer[0] === 0xff && buffer[1] === 0xfe) || (buffer[0] === 0xfe && buffer[1] === 0xff));
+  if (!isUtf16 && buffer.includes(0)) throw new Error("Text files cannot contain binary data.");
+  if (buffer.length >= 2 && buffer[0] === 0xff && buffer[1] === 0xfe) {
+    return new TextDecoder("utf-16le").decode(buffer.subarray(2));
   }
+  if (buffer.length >= 2 && buffer[0] === 0xfe && buffer[1] === 0xff) {
+    const bytes = Buffer.from(buffer.subarray(2));
+    for (let index = 0; index + 1 < bytes.length; index += 2) {
+      [bytes[index], bytes[index + 1]] = [bytes[index + 1], bytes[index]];
+    }
+    return new TextDecoder("utf-16le").decode(bytes);
+  }
+  const content = buffer.subarray(buffer.length >= 3 && buffer[0] === 0xef && buffer[1] === 0xbb && buffer[2] === 0xbf ? 3 : 0);
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(content);
+  } catch {
+    return new TextDecoder("windows-1252").decode(content);
+  }
+}
+
+function decodeXmlAttribute(value) {
+  return value.replace(/&(#x[0-9a-f]+|#\d+|amp|lt|gt|quot|apos);/gi, (_match, entity) => {
+    const named = { amp: "&", lt: "<", gt: ">", quot: "\"", apos: "'" };
+    if (entity[0] !== "#") return named[entity.toLowerCase()] || "";
+    const codePoint = entity[1].toLowerCase() === "x"
+      ? Number.parseInt(entity.slice(2), 16)
+      : Number.parseInt(entity.slice(1), 10);
+    return Number.isInteger(codePoint) && codePoint <= 0x10ffff ? String.fromCodePoint(codePoint) : "";
+  });
+}
+
+function extractSheetNames(xml, pattern, nameAttribute) {
+  const names = [];
+  let match;
+  while ((match = pattern.exec(xml)) !== null) {
+    const name = match[1].match(new RegExp(`(?:^|\\s)${nameAttribute}="([^"]*)"`, "i"))?.[1];
+    if (name) names.push(decodeXmlAttribute(name));
+  }
+  return names;
+}
+
+function safeDownloadName(filename) {
+  const safe = basename(String(filename || "download").replace(/\\/g, "/")).replace(/[\u0000-\u001f\u007f]/g, "").trim();
+  return safe || "download";
+}
+
+function contentDisposition(disposition, filename) {
+  const safe = safeDownloadName(filename);
+  const asciiName = safe.replace(/[^\x20-\x7e]/g, "_").replace(/["\\;]/g, "_");
+  return `${disposition}; filename="${asciiName}"; filename*=UTF-8''${encodeURIComponent(safe)}`;
+}
+
+function sendOriginalFile(res, file) {
+  const content = file.original_data || file.pdf_data;
+  if (!content) return badRequest(res, "The original uploaded file is unavailable.", 404);
+  const filename = safeDownloadName(file.filename);
+  res.set({
+    "Content-Type": file.mime_type || "application/octet-stream",
+    "Content-Disposition": contentDisposition("attachment", filename),
+    "Cache-Control": "private, max-age=60",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Length": String(content.length),
+  });
+  return res.send(content);
+}
+
+async function sendSlideDocument(res, file) {
+  if (file.render_type === "text") {
+    const content = file.original_data || file.pdf_data;
+    if (!content) return badRequest(res, "The original file content is unavailable.", 404);
+    res.set({ "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "private, max-age=60", "X-Content-Type-Options": "nosniff" });
+    return res.send(decodeUploadedText(content));
+  }
+  if (file.render_type === "image") {
+    const content = file.original_data || file.pdf_data;
+    if (!content) return badRequest(res, "The original image is unavailable.", 404);
+    res.set({
+      "Content-Type": file.mime_type || "application/octet-stream",
+      "Content-Disposition": contentDisposition("inline", file.filename),
+      "Cache-Control": "private, max-age=60",
+      "X-Content-Type-Options": "nosniff",
+      "Content-Length": String(content.length),
+    });
+    return res.send(content);
+  }
+  if (!file.pdf_data) return badRequest(res, "The converted PDF is unavailable.", 404);
+  const source = await PDFDocument.load(file.pdf_data, { updateMetadata: false });
+  const pageIndex = file.page_number - 1;
+  if (!Number.isInteger(pageIndex) || pageIndex < 0 || pageIndex >= source.getPageCount()) {
+    return badRequest(res, "The requested document page is unavailable.", 404);
+  }
+  res.set({
+    "Content-Type": "application/pdf",
+    "Content-Disposition": contentDisposition("inline", `${safeDownloadName(file.filename)}.pdf`),
+    "Cache-Control": "private, max-age=60",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Length": String(file.pdf_data.length),
+  });
+  return res.send(file.pdf_data);
+}
+
+async function inspectUpload(file) {
+  const filename = basename(file.originalname.replace(/\\/g, "/")).replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, 255);
+  const extension = filename.toLowerCase().split(".").pop();
+  const descriptor = uploadFormats[extension];
+  if (!descriptor) {
+    throw new Error("Unsupported format. Use PDF, DOC/DOCX, RTF, ODT, PPT/PPTX, ODP, XLS/XLSX, ODS, CSV, PNG/JPG/GIF/WEBP/SVG, TXT, Markdown, HTML, XML, JSON, or a supported source-code file.");
+  }
+  const buffer = file.buffer;
+  if (!buffer.length) throw new Error("The selected file is empty.");
+  let sheetNames = [];
+
+  if (extension === "pdf") {
+    if (buffer.subarray(0, 5).toString("ascii") !== "%PDF-") throw new Error("The file extension is PDF, but its contents are not a PDF file.");
+  } else if (descriptor.officeType && ["docx", "pptx", "xlsx", "odt", "odp", "ods"].includes(extension)) {
+    if (buffer[0] !== 0x50 || buffer[1] !== 0x4b) throw new Error(`The .${extension} file is not a valid Office or OpenDocument package.`);
+    let archive;
+    try { archive = await JSZip.loadAsync(buffer); }
+    catch { throw new Error(`The .${extension} file is corrupted or invalid.`); }
+    const expandedSize = Object.values(archive.files).reduce((total, entry) => total + (entry._data?.uncompressedSize || 0), 0);
+    if (expandedSize > 250 * 1024 * 1024) throw new Error("The Office package expands beyond the 250 MB processing limit.");
+    if (extension === "docx" && !archive.file("word/document.xml")) throw new Error("The DOCX package is missing its document content.");
+    if (extension === "pptx" && !archive.file("ppt/presentation.xml")) throw new Error("The PPTX package is missing its presentation content.");
+    if (extension === "xlsx") {
+      const workbook = archive.file("xl/workbook.xml");
+      if (!workbook) throw new Error("The XLSX package is missing its workbook.");
+      const xml = await workbook.async("string");
+      sheetNames = extractSheetNames(xml, /<sheet\b([^>]*)\/?\s*>/g, "name");
+    }
+    if (["odt", "odp", "ods"].includes(extension)) {
+      const mimeFile = archive.file("mimetype");
+      if (!mimeFile || (await mimeFile.async("string")).trim() !== descriptor.mimeType) {
+        throw new Error(`The .${extension} package has an invalid OpenDocument type.`);
+      }
+      if (extension === "ods") {
+        const content = archive.file("content.xml");
+        if (!content) throw new Error("The ODS package is missing its workbook content.");
+        const xml = await content.async("string");
+        sheetNames = extractSheetNames(xml, /<table:table\b([^>]*)>/g, "table:name");
+      }
+    }
+  } else if (["doc", "ppt", "xls"].includes(extension)) {
+    const oleSignature = Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]);
+    if (!buffer.subarray(0, 8).equals(oleSignature)) throw new Error(`The .${extension} file is not a valid legacy Microsoft Office document.`);
+  } else if (extension === "rtf") {
+    const header = buffer.subarray(0, 128).toString("latin1").replace(/^\u00ef\u00bb\u00bf/, "");
+    if (!/^\\s*\\{\\\\rtf[0-9]?/i.test(header)) throw new Error("The file extension is RTF, but its contents are not an RTF document.");
+  } else if (extension === "png") {
+    if (!buffer.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) throw new Error("The PNG image signature is invalid.");
+  } else if (["jpg", "jpeg"].includes(extension)) {
+    if (buffer[0] !== 0xff || buffer[1] !== 0xd8 || buffer[2] !== 0xff) throw new Error("The JPEG image signature is invalid.");
+  } else if (extension === "gif") {
+    if (!/^GIF8[79]a$/.test(buffer.subarray(0, 6).toString("ascii"))) throw new Error("The GIF image signature is invalid.");
+  } else if (extension === "webp") {
+    if (buffer.subarray(0, 4).toString("ascii") !== "RIFF" || buffer.subarray(8, 12).toString("ascii") !== "WEBP") throw new Error("The WebP image signature is invalid.");
+  } else if (extension === "svg") {
+    if (!/<svg\b/i.test(decodeUploadedText(buffer).slice(0, 65536))) throw new Error("The file extension is SVG, but no SVG image element was found.");
+  } else if (extension === "csv") {
+    decodeUploadedText(buffer);
+    sheetNames = [filename.replace(/\.[^.]+$/, "") || "CSV"];
+  } else if (descriptor.renderType === "text") {
+    const text = decodeUploadedText(buffer);
+    if (extension === "json") {
+      try { JSON.parse(text); }
+      catch { throw new Error("The JSON file is not valid JSON."); }
+    }
+  }
+
+  return {
+    filename: filename || `uploaded.${extension}`,
+    extension,
+    mimeType: descriptor.mimeType,
+    renderType: descriptor.renderType,
+    officeType: descriptor.officeType,
+    sheetNames,
+  };
+}
+
+app.post("/api/presentations/import", requireAuth, upload.single("file"), asyncRoute(async (req, res) => {
+  if (!req.file) return badRequest(res, "Choose a supported file to upload.");
+  let uploadInfo;
+  try { uploadInfo = await inspectUpload(req.file); }
+  catch (error) { return badRequest(res, error.message, 415); }
+  const { filename, extension, mimeType, renderType, officeType } = uploadInfo;
   let pdfBuffer = extension === "pdf" ? req.file.buffer : null;
-  if (!pdfBuffer) {
+  if (officeType) {
     try {
       const options = {
         fileName: `source.${extension}`,
@@ -399,7 +657,10 @@ app.post("/api/presentations/import", requireAuth, upload.single("file"), asyncR
         sofficeBinaryPaths: libreOfficePath ? [libreOfficePath] : [],
         execOptions: { timeout: 90000, maxBuffer: 8 * 1024 * 1024 },
       };
-      pdfBuffer = await convertOfficeToPdf(req.file.buffer, "pdf", undefined, options);
+      const filter = officeType === "spreadsheet"
+        ? 'calc_pdf_Export:{"SinglePageSheets":{"type":"boolean","value":"true"}}'
+        : undefined;
+      pdfBuffer = await convertOfficeToPdf(req.file.buffer, "pdf", filter, options);
     } catch (error) {
       if (error.message?.toLowerCase().includes("soffice")) {
         return badRequest(res, `Install LibreOffice on the API server to preserve the layout of .${extension} files. Set LIBREOFFICE_PATH to soffice.exe if it is not on PATH.`, 503);
@@ -409,7 +670,7 @@ app.post("/api/presentations/import", requireAuth, upload.single("file"), asyncR
       }
     }
   }
-  let pageCount = 0;
+  let pageCount = renderType === "pdf" ? 0 : 1;
   if (pdfBuffer) {
     try {
       const pdf = await PDFDocument.load(pdfBuffer, { updateMetadata: false });
@@ -419,36 +680,49 @@ app.post("/api/presentations/import", requireAuth, upload.single("file"), asyncR
     }
   }
   if (!pageCount) return badRequest(res, "The uploaded file does not contain any pages to present.");
+  if (officeType === "spreadsheet") {
+    if (uploadInfo.sheetNames.length !== pageCount) {
+      uploadInfo.sheetNames = Array.from({ length: pageCount }, (_value, index) => `Sheet ${index + 1}`);
+    }
+  }
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
-    const title = req.file.originalname.replace(/\.(pdf|pptx|ppt|docx|doc)$/i, "").slice(0, 160) || "Imported presentation";
+    const title = filename.replace(/\.[^.]+$/, "").slice(0, 160) || "Imported file";
     const presentation = await client.query(
       `INSERT INTO presentations (workspace_id, owner_id, title, kind, status)
        VALUES ($1, $2, $3, 'presentation', 'published') RETURNING id`,
       [req.user.workspaceId, req.user.userId, title],
     );
     let fileId;
-    if (pdfBuffer) {
-      const presentationFile = await client.query(
-        `INSERT INTO presentation_files (presentation_id, filename, pdf_data, page_count)
-         VALUES ($1, $2, $3, $4) RETURNING id`,
-        [presentation.rows[0].id, req.file.originalname, pdfBuffer, pageCount],
-      );
-      fileId = presentationFile.rows[0].id;
-    }
-    const importedSlides = Array.from({ length: pageCount }, (_value, index) => ({
-      title: `Slide ${index + 1}`,
-    }));
+    const presentationFile = await client.query(
+      `INSERT INTO presentation_files
+        (presentation_id, filename, pdf_data, page_count, original_data, mime_type, render_type)
+       VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id`,
+      [presentation.rows[0].id, filename, pdfBuffer, pageCount, req.file.buffer, mimeType, renderType],
+    );
+    fileId = presentationFile.rows[0].id;
+    const importedSlides = Array.from({ length: pageCount }, (_value, index) => {
+      const spreadsheet = officeType === "spreadsheet";
+      return {
+        title: spreadsheet ? uploadInfo.sheetNames[index] : renderType === "pdf" ? `Page ${index + 1}` : filename,
+        settings: {
+          source: filename,
+          fileId,
+          pdfPage: renderType === "pdf" ? index + 1 : undefined,
+          pdfPageCount: pageCount,
+          renderType,
+          mimeType,
+          filename,
+          sheetNames: spreadsheet ? uploadInfo.sheetNames : undefined,
+        },
+      };
+    });
     for (let index = 0; index < importedSlides.length; index += 1) {
       await client.query(
         `INSERT INTO slides (presentation_id, sort_order, type, title, settings)
          VALUES ($1, $2, $3, $4, $5)`,
-        [presentation.rows[0].id, index, "content", importedSlides[index].title, JSON.stringify({
-          source: req.file.originalname,
-          fileId,
-          pdfPage: pdfBuffer ? index + 1 : undefined,
-        })],
+        [presentation.rows[0].id, index, "content", importedSlides[index].title, JSON.stringify(importedSlides[index].settings)],
       );
     }
     await client.query("COMMIT");
@@ -456,7 +730,8 @@ app.post("/api/presentations/import", requireAuth, upload.single("file"), asyncR
       id: presentation.rows[0].id,
       slideCount: importedSlides.length,
       title,
-      rendered: Boolean(pdfBuffer),
+      renderType,
+      mimeType,
     });
   } catch (error) {
     await client.query("ROLLBACK");
@@ -803,6 +1078,14 @@ app.get("/api/join/:code", asyncRoute(async (req, res) => {
              ORDER BY s.sort_order OFFSET ls.current_slide_index LIMIT 1) AS "fileId",
             (SELECT (s.settings->>'pdfPage')::integer FROM slides s WHERE s.presentation_id = p.id
              ORDER BY s.sort_order OFFSET ls.current_slide_index LIMIT 1) AS "pdfPage",
+            (SELECT s.settings->>'renderType' FROM slides s WHERE s.presentation_id = p.id
+             ORDER BY s.sort_order OFFSET ls.current_slide_index LIMIT 1) AS "renderType",
+            (SELECT s.settings->>'mimeType' FROM slides s WHERE s.presentation_id = p.id
+             ORDER BY s.sort_order OFFSET ls.current_slide_index LIMIT 1) AS "mimeType",
+            (SELECT s.settings->>'filename' FROM slides s WHERE s.presentation_id = p.id
+             ORDER BY s.sort_order OFFSET ls.current_slide_index LIMIT 1) AS filename,
+            (SELECT s.settings->'sheetNames' FROM slides s WHERE s.presentation_id = p.id
+             ORDER BY s.sort_order OFFSET ls.current_slide_index LIMIT 1) AS "sheetNames",
             (SELECT f.page_count FROM presentation_files f
              WHERE f.id = (
                SELECT (s.settings->>'fileId')::uuid FROM slides s
@@ -825,31 +1108,37 @@ app.get("/api/sessions/:sessionId/slides/:slideId/document", asyncRoute(async (r
   if (!uuidSchema.safeParse(req.params.sessionId).success || !uuidSchema.safeParse(req.params.slideId).success) {
     return badRequest(res, "Invalid session or slide ID.");
   }
+  const code = codeSchema.safeParse(req.query.code);
+  if (!code.success) return badRequest(res, "A valid session code is required to view this file.", 401);
   const { rows } = await pool.query(
-    `SELECT f.pdf_data, (s.settings->>'pdfPage')::integer AS page_number, f.filename
+    `SELECT f.pdf_data, f.original_data, f.filename, f.mime_type, f.render_type,
+            (s.settings->>'pdfPage')::integer AS page_number
      FROM live_sessions ls
      JOIN slides s ON s.presentation_id = ls.presentation_id
      JOIN presentation_files f ON f.id = (s.settings->>'fileId')::uuid
-     WHERE ls.id = $1 AND s.id = $2`,
-    [req.params.sessionId, req.params.slideId],
+     WHERE ls.id = $1 AND ls.join_code = $3 AND ls.status IN ('live', 'paused') AND s.id = $2`,
+    [req.params.sessionId, req.params.slideId, code.data],
   );
   if (!rows[0]) return badRequest(res, "The original slide file was not found.", 404);
-  const source = await PDFDocument.load(rows[0].pdf_data, { updateMetadata: false });
-  const pageIndex = rows[0].page_number - 1;
-  if (!Number.isInteger(pageIndex) || pageIndex < 0 || pageIndex >= source.getPageCount()) {
-    return badRequest(res, "The original slide page is unavailable.", 404);
+  await sendSlideDocument(res, rows[0]);
+}));
+
+app.get("/api/sessions/:sessionId/slides/:slideId/original", asyncRoute(async (req, res) => {
+  if (!uuidSchema.safeParse(req.params.sessionId).success || !uuidSchema.safeParse(req.params.slideId).success) {
+    return badRequest(res, "Invalid session or slide ID.");
   }
-  const singlePage = await PDFDocument.create();
-  const [page] = await singlePage.copyPages(source, [pageIndex]);
-  singlePage.addPage(page);
-  const pageBuffer = Buffer.from(await singlePage.save());
-  res.set({
-    "Content-Type": "application/pdf",
-    "Content-Disposition": `inline; filename="${rows[0].filename.replace(/["\\\r\n]/g, "_")}.pdf"`,
-    "Cache-Control": "private, max-age=60",
-    "Content-Length": String(pageBuffer.length),
-  });
-  res.send(pageBuffer);
+  const code = codeSchema.safeParse(req.query.code);
+  if (!code.success) return badRequest(res, "A valid session code is required to download this file.", 401);
+  const { rows } = await pool.query(
+    `SELECT f.pdf_data, f.original_data, f.filename, f.mime_type
+     FROM live_sessions ls
+     JOIN slides s ON s.presentation_id = ls.presentation_id
+     JOIN presentation_files f ON f.id = (s.settings->>'fileId')::uuid
+     WHERE ls.id = $1 AND ls.join_code = $3 AND ls.status IN ('live', 'paused') AND s.id = $2`,
+    [req.params.sessionId, req.params.slideId, code.data],
+  );
+  if (!rows[0]) return badRequest(res, "The original file was not found.", 404);
+  return sendOriginalFile(res, rows[0]);
 }));
 
 app.get("/api/presentations/:presentationId/slides/:slideId/document", requireAuth, asyncRoute(async (req, res) => {
@@ -857,7 +1146,8 @@ app.get("/api/presentations/:presentationId/slides/:slideId/document", requireAu
     return badRequest(res, "Invalid presentation or slide ID.");
   }
   const { rows } = await pool.query(
-    `SELECT f.pdf_data, (s.settings->>'pdfPage')::integer AS page_number, f.filename
+    `SELECT f.pdf_data, f.original_data, f.filename, f.mime_type, f.render_type,
+            (s.settings->>'pdfPage')::integer AS page_number
      FROM presentations p
      JOIN slides s ON s.presentation_id = p.id
      JOIN presentation_files f ON f.id = (s.settings->>'fileId')::uuid
@@ -865,17 +1155,23 @@ app.get("/api/presentations/:presentationId/slides/:slideId/document", requireAu
     [req.params.presentationId, req.user.workspaceId, req.params.slideId],
   );
   if (!rows[0]) return badRequest(res, "The original slide file was not found.", 404);
-  const source = await PDFDocument.load(rows[0].pdf_data, { updateMetadata: false });
-  const pageIndex = rows[0].page_number - 1;
-  if (!Number.isInteger(pageIndex) || pageIndex < 0 || pageIndex >= source.getPageCount()) {
-    return badRequest(res, "The original slide page is unavailable.", 404);
+  await sendSlideDocument(res, rows[0]);
+}));
+
+app.get("/api/presentations/:presentationId/slides/:slideId/original", requireAuth, asyncRoute(async (req, res) => {
+  if (!uuidSchema.safeParse(req.params.presentationId).success || !uuidSchema.safeParse(req.params.slideId).success) {
+    return badRequest(res, "Invalid presentation or slide ID.");
   }
-  const singlePage = await PDFDocument.create();
-  const [page] = await singlePage.copyPages(source, [pageIndex]);
-  singlePage.addPage(page);
-  const pageBuffer = Buffer.from(await singlePage.save());
-  res.set({ "Content-Type": "application/pdf", "Content-Length": String(pageBuffer.length), "Cache-Control": "private, max-age=60" });
-  res.send(pageBuffer);
+  const { rows } = await pool.query(
+    `SELECT f.pdf_data, f.original_data, f.filename, f.mime_type
+     FROM presentations p
+     JOIN slides s ON s.presentation_id = p.id
+     JOIN presentation_files f ON f.id = (s.settings->>'fileId')::uuid
+     WHERE p.id = $1 AND p.workspace_id = $2 AND s.id = $3`,
+    [req.params.presentationId, req.user.workspaceId, req.params.slideId],
+  );
+  if (!rows[0]) return badRequest(res, "The original file was not found.", 404);
+  return sendOriginalFile(res, rows[0]);
 }));
 
 const responseSchema = z.object({
