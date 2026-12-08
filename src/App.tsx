@@ -74,6 +74,7 @@ type Slide = {
     renderType?: "pdf" | "image" | "text";
     mimeType?: string;
     filename?: string;
+    presentationFormat?: "pptx";
     sheetNames?: string[];
   };
   results?: Record<string, number>;
@@ -686,12 +687,17 @@ function Dashboard({
     try {
       const body = new FormData();
       body.append("file", file);
-      const result = await request<{ id: string; title: string; slideCount: number }>("/presentations/import", {
+      const result = await request<{ id: string; title: string; slideCount: number; presentationFormat?: "pptx" }>("/presentations/import", {
         method: "POST",
         body,
       });
       await onRefresh();
-      notify({ type: "success", message: `Imported "${result.title}" with ${result.slideCount} pages.` });
+      notify({
+        type: "success",
+        message: result.presentationFormat === "pptx"
+          ? `Converted "${result.title}" to PowerPoint with ${result.slideCount} slides.`
+          : `Imported "${result.title}" with ${result.slideCount} pages.`,
+      });
       go(`/edit/${result.id}`);
     } catch (error) {
       notify({ type: "error", message: error instanceof Error ? error.message : "Could not import this presentation." });
@@ -758,7 +764,7 @@ function Dashboard({
           <div>
             <div className="mb-2 flex items-center gap-2 text-xs font-bold uppercase tracking-[.18em] text-clay"><Presentation size={14} /> Present and share</div>
             <h1 className="text-3xl font-bold tracking-tight md:text-[38px]">Your presentations</h1>
-            <p className="mt-2 text-sm text-muted">Upload a document, spreadsheet, presentation, image, text, or source file, then launch it for your audience.</p>
+            <p className="mt-2 text-sm text-muted">Word documents become PowerPoint slides, one slide per page, before you present them.</p>
           </div>
           <div className="flex flex-wrap gap-2">
             <Button variant="secondary" onClick={() => go("/app")}><BarChart3 size={15} /> Polls &amp; quizzes</Button>
@@ -772,7 +778,7 @@ function Dashboard({
             <div className="rounded-2xl border border-dashed border-slate-300 bg-paper p-8 text-center">
               <span className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-sky/60 text-ink"><Presentation size={22} /></span>
               <h3 className="mt-4 text-sm font-bold">No presentations uploaded yet</h3>
-              <p className="mx-auto mt-2 max-w-md text-xs leading-5 text-muted">Office documents and spreadsheets are converted to PDF by LibreOffice. Images and text/code files are shown in their original form.</p>
+              <p className="mx-auto mt-2 max-w-md text-xs leading-5 text-muted">Word documents become page-image PowerPoint slides. Other Office documents and spreadsheets are converted to PDF by LibreOffice.</p>
               <Button className="mt-4" disabled={busy} onClick={() => presentationInput.current?.click()}><Upload size={15} /> Choose a file</Button>
             </div>
           ) : <div className="space-y-3">
@@ -1002,6 +1008,7 @@ function DocumentPreview({
       renderType={settings.renderType || "pdf"}
       mimeType={settings.mimeType || "application/pdf"}
       originalUrl={`/api/presentations/${presentationId}/slides/${slideId}/original`}
+      powerpointUrl={settings.presentationFormat === "pptx" ? `/api/presentations/${presentationId}/slides/${slideId}/powerpoint` : undefined}
       pageNumber={settings.pdfPage || 1}
       pageCount={settings.pdfPageCount}
       sheetNames={settings.sheetNames}
@@ -1020,6 +1027,8 @@ function PdfPageViewer({
   sheetNames,
   onDownload,
   downloading = false,
+  onDownloadPowerPoint,
+  downloadingPowerPoint = false,
   heightClass = "h-[min(72vh,900px)] min-h-[420px]",
 }: {
   url: string;
@@ -1031,6 +1040,8 @@ function PdfPageViewer({
   sheetNames?: string[];
   onDownload?: () => void;
   downloading?: boolean;
+  onDownloadPowerPoint?: () => void;
+  downloadingPowerPoint?: boolean;
   heightClass?: string;
 }) {
   const shellRef = useRef<HTMLDivElement>(null);
@@ -1204,6 +1215,7 @@ function PdfPageViewer({
         <button type="button" onClick={() => { setFitMode("width"); setZoomMultiplier(1); }} className={`rounded-lg px-2.5 py-1.5 text-[11px] font-medium hover:bg-white/10 ${fitMode === "width" && zoomMultiplier === 1 ? "bg-white/10" : ""}`}>Fit width</button>
         <button type="button" onClick={() => { setFitMode("page"); setZoomMultiplier(1); }} className={`rounded-lg px-2.5 py-1.5 text-[11px] font-medium hover:bg-white/10 ${fitMode === "page" && zoomMultiplier === 1 ? "bg-white/10" : ""}`}>Fit page</button>
         <button type="button" aria-label={fullscreen ? "Exit fullscreen" : "Enter fullscreen"} title={fullscreen ? "Exit fullscreen" : "Fullscreen"} onClick={() => void toggleFullscreen()} className="rounded-lg p-2 hover:bg-white/10">{fullscreen ? <Minimize2 size={16} /> : <Maximize2 size={16} />}</button>
+        {onDownloadPowerPoint && <button type="button" aria-label="Download converted PowerPoint" title="Download converted PowerPoint" disabled={downloadingPowerPoint} onClick={onDownloadPowerPoint} className="rounded-lg p-2 hover:bg-white/10 disabled:opacity-50">{downloadingPowerPoint ? <LoaderCircle size={16} className="animate-spin" /> : <Presentation size={16} />}</button>}
         {onDownload && <button type="button" aria-label="Download original file" title="Download original file" disabled={downloading} onClick={onDownload} className="rounded-lg p-2 hover:bg-white/10 disabled:opacity-50">{downloading ? <LoaderCircle size={16} className="animate-spin" /> : <Download size={16} />}</button>}
       </div>
     </div>
@@ -1220,6 +1232,7 @@ function PdfPageViewer({
 function UniversalDocumentViewer({
   url,
   originalUrl,
+  powerpointUrl,
   title,
   filename,
   renderType,
@@ -1233,6 +1246,7 @@ function UniversalDocumentViewer({
 }: {
   url: string;
   originalUrl: string;
+  powerpointUrl?: string;
   title: string;
   filename: string;
   renderType: "pdf" | "image" | "text";
@@ -1245,7 +1259,9 @@ function UniversalDocumentViewer({
   heightClass?: string;
 }) {
   const [downloading, setDownloading] = useState(false);
+  const [downloadingPowerPoint, setDownloadingPowerPoint] = useState(false);
   const [downloadError, setDownloadError] = useState("");
+  const [powerPointDownloadError, setPowerPointDownloadError] = useState("");
 
   async function downloadOriginal() {
     setDownloading(true);
@@ -1270,9 +1286,35 @@ function UniversalDocumentViewer({
     } finally { setDownloading(false); }
   }
 
+  async function downloadPowerPoint() {
+    if (!powerpointUrl) return;
+    setDownloadingPowerPoint(true);
+    setPowerPointDownloadError("");
+    try {
+      const token = localStorage.getItem("pollroom.token");
+      const response = await fetch(powerpointUrl, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+      if (!response.ok) {
+        const data = await response.json().catch(() => ({}));
+        throw new Error(data.error || "Could not download the converted PowerPoint.");
+      }
+      const blobUrl = URL.createObjectURL(await response.blob());
+      const link = document.createElement("a");
+      link.href = blobUrl;
+      link.download = `${filename.replace(/\.[^.]+$/, "")}.pptx`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
+    } catch (error) {
+      setPowerPointDownloadError(error instanceof Error ? error.message : "Could not download the converted PowerPoint.");
+    } finally { setDownloadingPowerPoint(false); }
+  }
+
   const downloadButton = {
     onDownload: () => void downloadOriginal(),
     downloading,
+    onDownloadPowerPoint: powerpointUrl ? () => void downloadPowerPoint() : undefined,
+    downloadingPowerPoint,
   };
   const height = heightClass || "h-[min(72vh,900px)] min-h-[420px]";
   return <div className={className}>
@@ -1299,6 +1341,7 @@ function UniversalDocumentViewer({
       {...downloadButton}
     /> : <div role="alert" className="rounded-xl bg-red-50 p-4 text-sm text-red-700">This file type cannot be rendered safely.</div>}
     {downloadError && <p role="alert" className="mt-2 text-xs text-red-700">{downloadError}</p>}
+    {powerPointDownloadError && <p role="alert" className="mt-2 text-xs text-red-700">{powerPointDownloadError}</p>}
   </div>;
 }
 
@@ -1880,6 +1923,7 @@ function Presenter({ sessionId, notify }: { sessionId: string; notify: (toast: T
             {slide?.type === "content" ? slide.settings.fileId ? <UniversalDocumentViewer
               url={`/api/sessions/${session.id}/slides/${slide.id}/document?code=${encodeURIComponent(session.joinCode)}`}
               originalUrl={`/api/sessions/${session.id}/slides/${slide.id}/original?code=${encodeURIComponent(session.joinCode)}`}
+              powerpointUrl={slide.settings.presentationFormat === "pptx" ? `/api/sessions/${session.id}/slides/${slide.id}/powerpoint?code=${encodeURIComponent(session.joinCode)}` : undefined}
               title={slide.title}
               filename={slide.settings.filename || slide.title}
               mimeType={slide.settings.mimeType || "application/pdf"}
@@ -1972,6 +2016,7 @@ type JoinState = {
   renderType?: "pdf" | "image" | "text";
   mimeType?: string;
   filename?: string;
+  presentationFormat?: "pptx";
   sheetNames?: string[];
   timerSeconds?: number;
   slideStartedAt?: string;
@@ -2118,6 +2163,7 @@ function Participant({ code, notify }: { code?: string; notify: (toast: Toast) =
               {joinState.slideType === "content" ? joinState.fileId && joinState.slideId ? <UniversalDocumentViewer
                 url={`/api/sessions/${joinState.sessionId}/slides/${joinState.slideId}/document?code=${encodeURIComponent(joinState.joinCode)}`}
                 originalUrl={`/api/sessions/${joinState.sessionId}/slides/${joinState.slideId}/original?code=${encodeURIComponent(joinState.joinCode)}`}
+                powerpointUrl={joinState.presentationFormat === "pptx" ? `/api/sessions/${joinState.sessionId}/slides/${joinState.slideId}/powerpoint?code=${encodeURIComponent(joinState.joinCode)}` : undefined}
                 title={joinState.question || "Presentation slide"}
                 filename={joinState.filename || joinState.question || "Presentation slide"}
                 mimeType={joinState.mimeType || "application/pdf"}

@@ -16,6 +16,7 @@ import { OAuth2Client } from "google-auth-library";
 import multer from "multer";
 import { PDFDocument } from "pdf-lib";
 import { createRequire } from "node:module";
+import { createWordPagePowerPoint } from "./word-to-powerpoint.js";
 
 const { Pool } = pg;
 const require = createRequire(import.meta.url);
@@ -516,6 +517,19 @@ function contentDisposition(disposition, filename) {
   return `${disposition}; filename="${asciiName}"; filename*=UTF-8''${encodeURIComponent(safe)}`;
 }
 
+function sendPowerPointFile(res, file) {
+  if (!file.pptx_data) return badRequest(res, "The converted PowerPoint file is unavailable.", 404);
+  const filename = safeDownloadName(file.filename).replace(/\.[^.]+$/, "") + ".pptx";
+  res.set({
+    "Content-Type": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    "Content-Disposition": contentDisposition("attachment", filename),
+    "Cache-Control": "private, max-age=60",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Length": String(file.pptx_data.length),
+  });
+  return res.send(file.pptx_data);
+}
+
 function sendOriginalFile(res, file) {
   const content = file.original_data || file.pdf_data;
   if (!content) return badRequest(res, "The original uploaded file is unavailable.", 404);
@@ -649,6 +663,7 @@ app.post("/api/presentations/import", requireAuth, upload.single("file"), asyncR
   catch (error) { return badRequest(res, error.message, 415); }
   const { filename, extension, mimeType, renderType, officeType } = uploadInfo;
   let pdfBuffer = extension === "pdf" ? req.file.buffer : null;
+  let powerpointBuffer = null;
   if (officeType) {
     try {
       const options = {
@@ -668,6 +683,29 @@ app.post("/api/presentations/import", requireAuth, upload.single("file"), asyncR
         console.error("Office document import failed:", error);
         return badRequest(res, "This document could not be converted. Check that it is a valid, unprotected file and try again.");
       }
+    }
+  }
+  if (officeType === "word") {
+    try {
+      const { powerpoint, pageCount: slideCount } = await createWordPagePowerPoint(pdfBuffer);
+      const presentationPdf = await convertOfficeToPdf(powerpoint, "pdf", undefined, {
+        fileName: "presentation.pptx",
+        asyncOptions: { times: 5, interval: 300 },
+        sofficeBinaryPaths: libreOfficePath ? [libreOfficePath] : [],
+        execOptions: { timeout: 90000, maxBuffer: 8 * 1024 * 1024 },
+      });
+      const renderedPresentation = await PDFDocument.load(presentationPdf, { updateMetadata: false });
+      if (renderedPresentation.getPageCount() !== slideCount) {
+        throw new Error("The generated PowerPoint slide count did not match the Word page count.");
+      }
+      powerpointBuffer = powerpoint;
+      pdfBuffer = presentationPdf;
+    } catch (error) {
+      console.error("Word-to-PowerPoint import failed:", error);
+      const message = error.message?.includes("PowerPoint") || error.message?.includes("Word document")
+        ? error.message
+        : "This Word document could not be converted into PowerPoint slides. Check the document and LibreOffice installation, then try again.";
+      return badRequest(res, message, 422);
     }
   }
   let pageCount = renderType === "pdf" ? 0 : 1;
@@ -697,15 +735,21 @@ app.post("/api/presentations/import", requireAuth, upload.single("file"), asyncR
     let fileId;
     const presentationFile = await client.query(
       `INSERT INTO presentation_files
-        (presentation_id, filename, pdf_data, page_count, original_data, mime_type, render_type)
-       VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id`,
-      [presentation.rows[0].id, filename, pdfBuffer, pageCount, req.file.buffer, mimeType, renderType],
+        (presentation_id, filename, pdf_data, page_count, original_data, mime_type, render_type, pptx_data)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id`,
+      [presentation.rows[0].id, filename, pdfBuffer, pageCount, req.file.buffer, mimeType, renderType, powerpointBuffer],
     );
     fileId = presentationFile.rows[0].id;
     const importedSlides = Array.from({ length: pageCount }, (_value, index) => {
       const spreadsheet = officeType === "spreadsheet";
       return {
-        title: spreadsheet ? uploadInfo.sheetNames[index] : renderType === "pdf" ? `Page ${index + 1}` : filename,
+        title: spreadsheet
+          ? uploadInfo.sheetNames[index]
+          : officeType === "word"
+            ? `Slide ${index + 1}`
+            : renderType === "pdf"
+              ? `Page ${index + 1}`
+              : filename,
         settings: {
           source: filename,
           fileId,
@@ -715,6 +759,7 @@ app.post("/api/presentations/import", requireAuth, upload.single("file"), asyncR
           mimeType,
           filename,
           sheetNames: spreadsheet ? uploadInfo.sheetNames : undefined,
+          presentationFormat: officeType === "word" ? "pptx" : undefined,
         },
       };
     });
@@ -730,6 +775,7 @@ app.post("/api/presentations/import", requireAuth, upload.single("file"), asyncR
       id: presentation.rows[0].id,
       slideCount: importedSlides.length,
       title,
+      presentationFormat: powerpointBuffer ? "pptx" : undefined,
       renderType,
       mimeType,
     });
@@ -1084,6 +1130,8 @@ app.get("/api/join/:code", asyncRoute(async (req, res) => {
              ORDER BY s.sort_order OFFSET ls.current_slide_index LIMIT 1) AS "mimeType",
             (SELECT s.settings->>'filename' FROM slides s WHERE s.presentation_id = p.id
              ORDER BY s.sort_order OFFSET ls.current_slide_index LIMIT 1) AS filename,
+            (SELECT s.settings->>'presentationFormat' FROM slides s WHERE s.presentation_id = p.id
+             ORDER BY s.sort_order OFFSET ls.current_slide_index LIMIT 1) AS "presentationFormat",
             (SELECT s.settings->'sheetNames' FROM slides s WHERE s.presentation_id = p.id
              ORDER BY s.sort_order OFFSET ls.current_slide_index LIMIT 1) AS "sheetNames",
             (SELECT f.page_count FROM presentation_files f
@@ -1141,6 +1189,24 @@ app.get("/api/sessions/:sessionId/slides/:slideId/original", asyncRoute(async (r
   return sendOriginalFile(res, rows[0]);
 }));
 
+app.get("/api/sessions/:sessionId/slides/:slideId/powerpoint", asyncRoute(async (req, res) => {
+  if (!uuidSchema.safeParse(req.params.sessionId).success || !uuidSchema.safeParse(req.params.slideId).success) {
+    return badRequest(res, "Invalid session or slide ID.");
+  }
+  const code = codeSchema.safeParse(req.query.code);
+  if (!code.success) return badRequest(res, "A valid session code is required to download this PowerPoint.", 401);
+  const { rows } = await pool.query(
+    `SELECT f.pptx_data, f.filename
+     FROM live_sessions ls
+     JOIN slides s ON s.presentation_id = ls.presentation_id
+     JOIN presentation_files f ON f.id = (s.settings->>'fileId')::uuid
+     WHERE ls.id = $1 AND ls.join_code = $3 AND ls.status IN ('live', 'paused') AND s.id = $2`,
+    [req.params.sessionId, req.params.slideId, code.data],
+  );
+  if (!rows[0]) return badRequest(res, "The converted PowerPoint file was not found.", 404);
+  return sendPowerPointFile(res, rows[0]);
+}));
+
 app.get("/api/presentations/:presentationId/slides/:slideId/document", requireAuth, asyncRoute(async (req, res) => {
   if (!uuidSchema.safeParse(req.params.presentationId).success || !uuidSchema.safeParse(req.params.slideId).success) {
     return badRequest(res, "Invalid presentation or slide ID.");
@@ -1172,6 +1238,22 @@ app.get("/api/presentations/:presentationId/slides/:slideId/original", requireAu
   );
   if (!rows[0]) return badRequest(res, "The original file was not found.", 404);
   return sendOriginalFile(res, rows[0]);
+}));
+
+app.get("/api/presentations/:presentationId/slides/:slideId/powerpoint", requireAuth, asyncRoute(async (req, res) => {
+  if (!uuidSchema.safeParse(req.params.presentationId).success || !uuidSchema.safeParse(req.params.slideId).success) {
+    return badRequest(res, "Invalid presentation or slide ID.");
+  }
+  const { rows } = await pool.query(
+    `SELECT f.pptx_data, f.filename
+     FROM presentations p
+     JOIN slides s ON s.presentation_id = p.id
+     JOIN presentation_files f ON f.id = (s.settings->>'fileId')::uuid
+     WHERE p.id = $1 AND p.workspace_id = $2 AND s.id = $3`,
+    [req.params.presentationId, req.user.workspaceId, req.params.slideId],
+  );
+  if (!rows[0]) return badRequest(res, "The converted PowerPoint file was not found.", 404);
+  return sendPowerPointFile(res, rows[0]);
 }));
 
 const responseSchema = z.object({

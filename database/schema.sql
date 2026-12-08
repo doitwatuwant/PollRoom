@@ -47,12 +47,14 @@ CREATE TABLE IF NOT EXISTS presentation_files (
   original_data bytea,
   mime_type text NOT NULL DEFAULT 'application/pdf',
   render_type text NOT NULL DEFAULT 'pdf' CHECK (render_type IN ('pdf', 'image', 'text')),
+  pptx_data bytea,
   created_at timestamptz NOT NULL DEFAULT now()
 );
 ALTER TABLE presentation_files ALTER COLUMN pdf_data DROP NOT NULL;
 ALTER TABLE presentation_files ADD COLUMN IF NOT EXISTS original_data bytea;
 ALTER TABLE presentation_files ADD COLUMN IF NOT EXISTS mime_type text NOT NULL DEFAULT 'application/pdf';
 ALTER TABLE presentation_files ADD COLUMN IF NOT EXISTS render_type text NOT NULL DEFAULT 'pdf';
+ALTER TABLE presentation_files ADD COLUMN IF NOT EXISTS pptx_data bytea;
 ALTER TABLE presentation_files DROP CONSTRAINT IF EXISTS presentation_files_render_type_check;
 ALTER TABLE presentation_files ADD CONSTRAINT presentation_files_render_type_check
   CHECK (render_type IN ('pdf', 'image', 'text'));
