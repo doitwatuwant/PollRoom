@@ -2,6 +2,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { io } from "socket.io-client";
 import QRCode from "qrcode";
+import { request } from "./api";
+import { go } from "./navigation";
+import { ProposalExperience } from "./Proposals";
 import pdfWorkerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import type { PDFDocumentLoadingTask, PDFPageProxy, RenderTask } from "pdfjs-dist";
 import {
@@ -28,6 +31,7 @@ import {
   Radio,
   Settings2,
   Sparkles,
+  Star,
   Trash2,
   Users,
   Upload,
@@ -241,34 +245,11 @@ function readQuickQuestionImport(text: string, mode: "paste" | "csv", kind: "pol
   }
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const headers = new Headers(init?.headers);
-  const token = localStorage.getItem("pollroom.token");
-  if (token) headers.set("Authorization", `Bearer ${token}`);
-  if (!(init?.body instanceof FormData) && !headers.has("Content-Type")) headers.set("Content-Type", "application/json");
-  const response = await fetch(`/api${path}`, {
-    ...init,
-    headers,
-  });
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    const error = new Error(data.error || `Request failed (${response.status}).`);
-    Object.assign(error, data);
-    throw error;
-  }
-  return data as T;
-}
-
 function getSessionId(error: unknown) {
   if (error && typeof error === "object" && "sessionId" in error && typeof error.sessionId === "string") {
     return error.sessionId;
   }
   return undefined;
-}
-
-function go(path: string) {
-  window.history.pushState({}, "", path);
-  window.dispatchEvent(new PopStateEvent("popstate"));
 }
 
 function usePath() {
@@ -342,13 +323,44 @@ function App() {
 
   const route = useMemo(() => {
     const parts = path.split("/").filter(Boolean);
-    return { name: parts[0] || "home", id: parts[1] };
+    return { name: parts[0] || "home", id: parts[1], subroute: parts[2] };
   }, [path]);
 
   useEffect(() => {
-    if (["app", "presentations", "results"].includes(route.name)) {
-      if (!localStorage.getItem("pollroom.token")) go("/login");
-      else void refreshDashboard();
+    const protectedRoutes = ["app", "presentations", "results", "edit", "present", "reviews", "proposals", "received", "settings", "trial", "choose-dashboard"];
+    if (!protectedRoutes.includes(route.name)) return;
+    if (!localStorage.getItem("pollroom.token")) {
+      go("/login");
+      return;
+    }
+    if (["app", "presentations", "results", "edit", "present", "reviews", "proposals", "received", "settings"].includes(route.name)) {
+      void (async () => {
+        try {
+          const status = await request<{ subscription: { status: string } | null }>("/subscription/status");
+          if (!status.subscription || !["trialing", "active"].includes(status.subscription.status)) {
+            go("/trial");
+            return;
+          }
+          const preferences = await request<{ selectedDashboard: "reviews" | "proposals" | null }>("/preferences");
+          if (!preferences.selectedDashboard) {
+            go("/choose-dashboard");
+            return;
+          }
+          const isReviewsRoute = ["app", "presentations", "results", "edit", "present", "reviews"].includes(route.name);
+          const isProposalsRoute = ["proposals", "received"].includes(route.name);
+          if (isReviewsRoute && preferences.selectedDashboard === "proposals") {
+            go("/proposals/home");
+            return;
+          }
+          if (isProposalsRoute && preferences.selectedDashboard === "reviews") {
+            go("/app");
+            return;
+          }
+          if (["app", "presentations", "results", "reviews"].includes(route.name)) void refreshDashboard();
+        } catch (error) {
+          setDashboardError(error instanceof Error ? error.message : "Could not load your account settings.");
+        }
+      })();
     }
   }, [route.name, refreshDashboard]);
   useEffect(() => {
@@ -363,6 +375,9 @@ function App() {
   if (route.name === "login") {
     return <><LoginPage notify={setToast} />{toast && <ToastView toast={toast} close={() => setToast(null)} />}</>;
   }
+  if (["choose-dashboard", "trial", "settings", "proposals", "received", "respond"].includes(route.name)) {
+    return <>{!["choose-dashboard", "trial", "respond"].includes(route.name) && <SubscriptionStatusBanner />}<ProposalExperience route={route} notify={setToast} />{toast && <ToastView toast={toast} close={() => setToast(null)} />}</>;
+  }
   if (!path || path === "/") {
     return <><LandingPage />{toast && <ToastView toast={toast} close={() => setToast(null)} />}</>;
   }
@@ -375,18 +390,21 @@ function App() {
   if (route.name === "edit" && route.id) {
     return <><Editor presentationId={route.id} notify={setToast} onStarted={refreshDashboard} />{toast && <ToastView toast={toast} close={() => setToast(null)} />}</>;
   }
+  if (route.name === "reviews") {
+    return <><SubscriptionStatusBanner /><ReviewsDashboard data={dashboard} error={dashboardError} onRefresh={refreshDashboard} /></>;
+  }
   return (
     <>
       {route.name === "results"
-        ? <ResultsPage data={dashboard} />
+        ? <><SubscriptionStatusBanner /><ResultsPage data={dashboard} /></>
         : route.name === "app" || route.name === "presentations"
-          ? <Dashboard
+          ? <><SubscriptionStatusBanner /><Dashboard
         data={dashboard}
         error={dashboardError}
         onRefresh={refreshDashboard}
         notify={setToast}
         section={route.name === "presentations" ? "presentations" : "polls"}
-      />
+      /></>
           : <LandingPage />}
       {toast && <ToastView toast={toast} close={() => setToast(null)} />}
     </>
@@ -401,6 +419,61 @@ function ToastView({ toast, close }: { toast: Toast; close: () => void }) {
       <button onClick={close} aria-label="Dismiss notification" className="ml-1 rounded p-1 hover:bg-white/15"><X size={15} /></button>
     </div>
   );
+}
+
+function SubscriptionStatusBanner() {
+  const [subscription, setSubscription] = useState<{
+    status: string;
+    trialEndsAt: string | null;
+    currentPeriodEnd: string | null;
+  } | null>();
+  const [error, setError] = useState("");
+  const [now, setNow] = useState(Date.now());
+  const refresh = useCallback(async () => {
+    try {
+      const result = await request<{ subscription: typeof subscription }>("/subscription/status");
+      setSubscription(result.subscription);
+      setError("");
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Could not load subscription status.");
+    }
+  }, []);
+
+  useEffect(() => { void refresh(); }, [refresh]);
+  useEffect(() => {
+    const trialEndsAt = subscription?.trialEndsAt;
+    if (subscription?.status !== "trialing" || !trialEndsAt) return;
+    const timer = window.setInterval(() => {
+      const currentTime = Date.now();
+      setNow(currentTime);
+      if (Date.parse(trialEndsAt) <= currentTime) go("/trial");
+    }, 60_000);
+    return () => window.clearInterval(timer);
+  }, [subscription]);
+
+  if (error) {
+    return <div role="alert" className="flex items-center justify-between gap-3 border-b border-red-200 bg-red-50 px-4 py-2 text-xs text-red-800">
+      <span>Subscription status is unavailable: {error}</span>
+      <button onClick={() => void refresh()} className="shrink-0 font-bold underline">Retry</button>
+    </div>;
+  }
+  if (!subscription) return null;
+
+  if (subscription.status === "trialing" && subscription.trialEndsAt) {
+    const endsAt = Date.parse(subscription.trialEndsAt);
+    const daysRemaining = Math.max(0, Math.ceil((endsAt - now) / 86_400_000));
+    return <div role="status" className={`flex flex-wrap items-center justify-between gap-2 border-b px-4 py-2 text-xs ${daysRemaining <= 7 ? "border-amber-200 bg-amber-50 text-amber-900" : "border-sky-200 bg-sky/40 text-ink"}`}>
+      <span><strong>Free trial active</strong> · {daysRemaining} {daysRemaining === 1 ? "day" : "days"} remaining. {daysRemaining <= 7 ? "Your trial is ending soon." : `Trial ends ${new Date(endsAt).toLocaleDateString()}.`}</span>
+      <button onClick={() => go("/trial")} className="font-bold underline">Subscription details</button>
+    </div>;
+  }
+  if (subscription.status === "active") {
+    return <div role="status" className="flex flex-wrap items-center justify-between gap-2 border-b border-emerald-200 bg-emerald-50 px-4 py-2 text-xs text-emerald-900">
+      <span><strong>PollRoom Premium · Active</strong>{subscription.currentPeriodEnd ? ` · Next billing date ${new Date(subscription.currentPeriodEnd).toLocaleDateString()}.` : ""}</span>
+      <button onClick={() => go("/settings")} className="font-bold underline">Subscription settings</button>
+    </div>;
+  }
+  return null;
 }
 
 function useGoogleClientId() {
@@ -427,7 +500,10 @@ function GoogleSignIn({ notify }: { notify: (toast: Toast) => void }) {
       });
       localStorage.setItem("pollroom.token", result.token);
       localStorage.setItem("pollroom.user", JSON.stringify(result.user));
-      go("/app");
+      const status = await request<{ subscription: { status: string } | null }>("/subscription/status");
+      if (status.subscription && ["trialing", "active"].includes(status.subscription.status)) {
+        go("/choose-dashboard");
+      } else go("/trial");
       notify({ type: "success", message: `Welcome to PollRoom, ${result.user.name}.` });
     } catch (error) {
       notify({ type: "error", message: error instanceof Error ? error.message : "Google sign-in failed." });
@@ -557,11 +633,13 @@ function Shell({
   onCreate,
   workspaceName = "My workspace",
   activeSection = "polls",
+  showReviewsLink = false,
 }: {
   children: ReactNode;
   onCreate?: () => void;
   workspaceName?: string;
-  activeSection?: "polls" | "presentations";
+  activeSection?: "polls" | "presentations" | "reviews";
+  showReviewsLink?: boolean;
 }) {
   const account = (() => {
     try { return JSON.parse(localStorage.getItem("pollroom.user") || "{}") as { name?: string; email?: string }; }
@@ -585,11 +663,17 @@ function Shell({
           <ChevronDown size={15} className="text-muted" />
         </button>
         <nav className="space-y-1">
+          {showReviewsLink && <button onClick={() => go("/reviews")} className={`flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-semibold ${activeSection === "reviews" ? "bg-sky/60 text-ink" : "text-ink-soft hover:bg-sand"}`}>
+            <Star size={17} /> Reviews
+          </button>}
           <button onClick={() => go("/app")} className={`flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-semibold ${activeSection === "polls" ? "bg-sky/60 text-ink" : "text-ink-soft hover:bg-sand"}`}>
             <LayoutDashboard size={17} /> Polls &amp; quizzes
           </button>
           <button onClick={() => go("/presentations")} className={`flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-semibold ${activeSection === "presentations" ? "bg-sky/60 text-ink" : "text-ink-soft hover:bg-sand"}`}>
             <Presentation size={17} /> Presentations
+          </button>
+          <button onClick={() => go("/settings")} className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-semibold text-ink-soft hover:bg-sand">
+            <Settings2 size={17} /> Settings
           </button>
         </nav>
         <div className="mt-auto">
@@ -612,6 +696,7 @@ function Shell({
         <header className="sticky top-0 z-[5] flex h-[68px] items-center justify-between border-b border-slate-200/80 bg-paper/95 px-5 backdrop-blur md:px-9">
           <div className="flex items-center gap-2 text-sm text-muted"><span className="lg:hidden font-bold text-ink">pollroom.</span><span className="hidden lg:inline">{workspaceName}</span><span className="text-slate-300">/</span><span className="font-semibold text-ink">Workspace</span></div>
           <div className="flex items-center gap-2">
+            <Button variant="ghost" className="px-3" onClick={() => go("/settings")}><Settings2 size={15} /><span className="hidden sm:inline">Settings</span></Button>
             <Button variant="secondary" className="hidden sm:inline-flex" onClick={() => go("/join")}><Users size={16} /> Join a session</Button>
             {onCreate && <Button onClick={onCreate}><Plus size={17} /> <span className="hidden sm:inline">New poll</span><span className="sm:hidden">New</span></Button>}
           </div>
@@ -1537,6 +1622,60 @@ function ResultsPage({ data }: { data: DashboardData | null }) {
         {!data ? <LoadingRows /> : visibleSessions.length === 0 ? (
           <p className="rounded-xl bg-paper p-5 text-sm text-muted">No {resultsFilter === "poll" ? "poll/survey" : "quiz"} sessions yet.</p>
         ) : <div className="space-y-3">{visibleSessions.map((session) => <button key={session.id} onClick={() => go(`/results/${session.id}`)} className="flex w-full items-center gap-4 rounded-2xl border border-slate-100 p-4 text-left hover:border-sky-strong hover:bg-paper"><span className="flex h-11 w-11 items-center justify-center rounded-xl bg-sky/60"><BarChart3 size={18} /></span><span className="min-w-0 flex-1"><span className="block truncate text-sm font-bold">{session.presentationTitle}</span><span className="mt-1 block text-xs text-muted">{formatRelative(session.startedAt)} · {session.participantCount} participants · {session.responseCount} answers</span></span><span className={`rounded-full px-2.5 py-1 text-[10px] font-bold uppercase ${session.status === "live" ? "bg-emerald-50 text-emerald-700" : "bg-sand text-ink-soft"}`}>{session.status}</span><ArrowRight size={16} className="text-muted" /></button>)}</div>}
+      </div>
+    </Shell>
+  );
+}
+
+function ReviewsDashboard({
+  data,
+  error,
+  onRefresh,
+}: {
+  data: DashboardData | null;
+  error: string;
+  onRefresh: () => Promise<void>;
+}) {
+  const reviewForms = data?.presentations.filter((item) => item.kind === "poll" || item.kind === "quiz") || [];
+  const reviewSessions = data?.sessions.filter((session) =>
+    session.presentationKind === "poll" || session.presentationKind === "quiz" || !session.presentationKind,
+  ) || [];
+  const responseCount = reviewForms.reduce((sum, item) => sum + item.responseCount, 0);
+
+  return (
+    <Shell workspaceName={data?.workspace.name} activeSection="reviews" showReviewsLink>
+      <div className="mb-8 flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <div className="mb-2 flex items-center gap-2 text-xs font-bold uppercase tracking-[.18em] text-clay"><Star size={14} /> Customer feedback</div>
+          <h1 className="text-3xl font-bold tracking-tight md:text-[38px]">Reviews Dashboard</h1>
+          <p className="mt-2 text-sm text-muted">Manage review sessions, collect feedback, and explore audience responses.</p>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <Button variant="secondary" onClick={() => go("/results")}><BarChart3 size={15} /> Review responses</Button>
+          <Button onClick={() => go("/app")}><Plus size={16} /> Create review session</Button>
+        </div>
+      </div>
+      {error && <div role="alert" className="mb-6 flex items-center justify-between gap-4 rounded-2xl border border-red-200 bg-red-50 px-5 py-4 text-sm text-red-800"><span>{error}</span><Button variant="secondary" onClick={() => void onRefresh()}>Retry</Button></div>}
+      <div className="grid gap-3 sm:grid-cols-3">
+        {[
+          { label: "Review activities", value: data ? reviewForms.length : "—", icon: <MessageCircle size={18} />, tint: "bg-sky/60" },
+          { label: "Sessions this month", value: data?.stats.sessionsThisMonth ?? "—", icon: <Users size={18} />, tint: "bg-emerald-100" },
+          { label: "Responses collected", value: data ? responseCount : "—", icon: <BarChart3 size={18} />, tint: "bg-sand" },
+        ].map((item) => <article key={item.label} className="rounded-2xl border border-slate-200 bg-white p-5 panel-shadow"><div className="flex items-center justify-between"><span className="text-xs font-semibold text-muted">{item.label}</span><span className={`flex h-9 w-9 items-center justify-center rounded-xl ${item.tint}`}>{item.icon}</span></div><div className="mt-3 text-2xl font-bold">{item.value}</div></article>)}
+      </div>
+      <div className="mt-6 grid gap-5 xl:grid-cols-[1.25fr_.75fr]">
+        <section className="rounded-[26px] border border-slate-200 bg-white p-5 panel-shadow md:p-7">
+          <div className="mb-5 flex items-center justify-between gap-3"><div><h2 className="text-lg font-bold">Recent review sessions</h2><p className="mt-1 text-xs text-muted">Open a session to review its responses and results.</p></div><span className="rounded-full bg-sky/50 px-3 py-1 text-xs font-semibold">{reviewSessions.length} sessions</span></div>
+          {!data ? <LoadingRows /> : reviewSessions.length ? <div className="divide-y divide-slate-100">{reviewSessions.slice(0, 8).map((session) => <button key={session.id} onClick={() => go(`/results/${session.id}`)} className="flex w-full items-center gap-4 py-4 text-left hover:bg-paper/70">
+            <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-sky/60"><BarChart3 size={18} /></span>
+            <span className="min-w-0 flex-1"><span className="block truncate text-sm font-bold">{session.presentationTitle}</span><span className="mt-1 block text-xs text-muted">{session.startedAt ? new Date(session.startedAt).toLocaleString() : "Recently created"} · {session.participantCount} participants · {session.responseCount} responses</span></span>
+            <span className={`rounded-full px-2.5 py-1 text-[10px] font-bold uppercase ${session.status === "live" ? "bg-emerald-50 text-emerald-700" : "bg-sand text-ink-soft"}`}>{session.status}</span><ArrowRight size={16} className="shrink-0 text-muted" />
+          </button>)}</div> : <div className="rounded-2xl border border-dashed border-slate-300 bg-paper p-8 text-center"><h3 className="text-sm font-bold">No review sessions yet</h3><p className="mt-2 text-xs leading-5 text-muted">Create a poll or quiz to collect your first round of feedback.</p><Button className="mt-4" onClick={() => go("/app")}><Plus size={15} /> Create a review session</Button></div>}
+        </section>
+        <section className="rounded-[26px] border border-slate-200 bg-white p-5 panel-shadow md:p-7">
+          <div className="mb-5"><h2 className="text-lg font-bold">Review activities</h2><p className="mt-1 text-xs text-muted">Your existing polls and quizzes are available here.</p></div>
+          {!data ? <LoadingRows /> : reviewForms.length ? <div className="space-y-2">{reviewForms.slice(0, 6).map((item) => <button key={item.id} onClick={() => go(`/edit/${item.id}`)} className="flex w-full items-center gap-3 rounded-xl border border-slate-100 p-3 text-left hover:border-sky-strong hover:bg-paper"><span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-sky/60">{item.kind === "quiz" ? <Check size={17} /> : <MessageCircle size={17} />}</span><span className="min-w-0 flex-1"><span className="block truncate text-sm font-bold">{item.title}</span><span className="mt-1 block text-xs capitalize text-muted">{item.kind} · {item.sessionCount} sessions · {item.responseCount} responses</span></span><ArrowRight size={15} className="text-muted" /></button>)}</div> : <p className="rounded-xl bg-paper p-4 text-sm text-muted">Create a poll or quiz to start managing review activities.</p>}
+        </section>
       </div>
     </Shell>
   );

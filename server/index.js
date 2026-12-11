@@ -17,6 +17,7 @@ import multer from "multer";
 import { PDFDocument } from "pdf-lib";
 import { createRequire } from "node:module";
 import { createWordPagePowerPoint } from "./word-to-powerpoint.js";
+import { registerProposalRoutes } from "./proposals.js";
 
 const { Pool } = pg;
 const require = createRequire(import.meta.url);
@@ -127,7 +128,12 @@ const io = new Server(httpServer, {
 });
 
 app.use(cors({ origin: process.env.CLIENT_ORIGIN || "http://localhost:5173" }));
-app.use(express.json({ limit: "1mb" }));
+app.use(express.json({
+  limit: "1mb",
+  verify(req, _res, buffer) {
+    req.rawBody = Buffer.from(buffer);
+  },
+}));
 
 if (!process.env.SESSION_SECRET) {
   console.warn("SESSION_SECRET is unset. Login sessions will be invalidated when the API restarts.");
@@ -171,15 +177,52 @@ const requireAuth = asyncRoute(async (req, res, next) => {
   const session = readSession(token);
   if (!session) return badRequest(res, "Sign in with Google to continue.", 401);
   const { rows } = await pool.query(
-    `SELECT u.id AS "userId", wm.workspace_id AS "workspaceId"
-     FROM users u JOIN workspace_members wm ON wm.user_id = u.id
+    `SELECT u.id AS "userId", u.display_name AS name, u.email,
+            u.selected_dashboard AS "selectedDashboard", wm.workspace_id AS "workspaceId",
+            subscription.status AS "subscriptionStatus", subscription.trial_ends_at AS "trialEndsAt",
+            subscription.current_period_end AS "currentPeriodEnd"
+     FROM users u
+     JOIN workspace_members wm ON wm.user_id = u.id
+     LEFT JOIN LATERAL (
+       SELECT status, trial_ends_at, current_period_end FROM user_subscriptions
+       WHERE user_id = u.id
+       ORDER BY created_at DESC LIMIT 1
+     ) subscription ON true
      WHERE u.id = $1 ORDER BY wm.joined_at LIMIT 1`,
     [session.userId],
   );
   if (!rows[0]) return badRequest(res, "Workspace not found for this account.", 403);
   req.user = rows[0];
+  const setupRoute = [
+    "/api/auth/me", "/api/preferences", "/api/preferences/dashboard",
+    "/api/subscription/plans", "/api/subscription/status",
+    "/api/subscription/trial/start",
+    "/api/subscription/razorpay/start", "/api/subscription/cancel",
+  ].includes(req.path) || req.path.startsWith("/api/notifications");
+  if (!setupRoute && !req.user.selectedDashboard) {
+    return badRequest(res, "Choose a PollRoom dashboard to continue.", 403);
+  }
+  if (!setupRoute && (
+    !["trialing", "active"].includes(req.user.subscriptionStatus || "") ||
+    (req.user.subscriptionStatus === "trialing" && req.user.trialEndsAt && new Date(req.user.trialEndsAt) <= new Date()) ||
+    (req.user.subscriptionStatus === "active" && req.user.currentPeriodEnd && new Date(req.user.currentPeriodEnd) <= new Date())
+  )) {
+    return badRequest(res, "Your trial or subscription is not active. Review your subscription to continue.", 402);
+  }
+  const proposalRoute = req.path.startsWith("/api/proposals") ||
+    ["/api/proposal-categories", "/api/proposal-recipients"].includes(req.path);
+  const reviewsRoute = ["/api/dashboard", "/api/presentations", "/api/quick-questions", "/api/sessions"]
+    .some((prefix) => req.path === prefix || req.path.startsWith(`${prefix}/`));
+  if (!setupRoute && proposalRoute && req.user.selectedDashboard !== "proposals") {
+    return badRequest(res, "Switch to the Proposals dashboard in Settings to use this feature.", 403);
+  }
+  if (!setupRoute && reviewsRoute && req.user.selectedDashboard !== "reviews") {
+    return badRequest(res, "Switch to the Reviews dashboard in Settings to use this feature.", 403);
+  }
   next();
 });
+
+registerProposalRoutes({ app, pool, requireAuth, asyncRoute, badRequest, uuidSchema });
 
 app.get("/api/auth/config", (_req, res) => {
   res.json({ googleClientId, configured: Boolean(googleClientId) });
@@ -1331,7 +1374,10 @@ if (existsSync(builtApp)) {
 app.use((error, _req, res, _next) => {
   console.error("API error:", error);
   if (error instanceof multer.MulterError && error.code === "LIMIT_FILE_SIZE") {
-    return res.status(413).json({ error: "Files must be 20 MB or smaller." });
+    const message = error.field === "coverImage"
+      ? "Proposal cover images must be 5 MB or smaller."
+      : "Files must be 20 MB or smaller.";
+    return res.status(413).json({ error: message });
   }
   res.status(500).json({ error: "Something went wrong. Please try again." });
 });
